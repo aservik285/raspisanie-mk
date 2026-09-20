@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Автотесты — Расписание МК</title>
+<style>
+ body{font:14px/1.4 "Segoe UI",system-ui,Arial,sans-serif; margin:20px; background:#f6f4f1; color:#2b2622}
+ h1{font-size:18px}
+ .t{padding:4px 8px; border-left:4px solid #ccc; margin:3px 0; background:#fff}
+ .ok{border-color:#2e7d52}
+ .fail{border-color:#b3403a; background:#fbeeed}
+ .sum{margin:12px 0; font-weight:700; padding:8px; background:#fff; border-radius:8px}
+ .sum.green{color:#2e7d52}
+ .sum.red{color:#b3403a}
+ pre{white-space:pre-wrap; font-size:12px; color:#555; margin:2px 0 0}
+</style>
+</head>
+<body>
+<h1>Автотесты логики расписания</h1>
+<div class="sum" id="sum">выполняются…</div>
+<div id="out"></div>
+
+<script>window.SCHEDULEMK_KEY = 'schedulemk.selftest';</script>
+<script src="../app/js/util.js"></script>
+<script src="../app/js/store-local.js"></script>
+<script src="../app/js/db.js"></script>
+<script src="../app/js/seed.js"></script>
+<script src="../app/js/export-week.js"></script>
+<script>
+/* Тесты работают на отдельном ключе localStorage и не трогают рабочие данные. */
+(function () {
+  var out = document.getElementById('out');
+  var passed = 0, failed = 0;
+  var MON = '2026-10-05';          // понедельник
+  var ctx = {};
+
+  function log(name, ok, detail) {
+    var d = document.createElement('div');
+    d.className = 't ' + (ok ? 'ok' : 'fail');
+    d.innerHTML = (ok ? '✔ ' : '✘ ') + name + (detail ? '<pre>' + String(detail).replace(/</g, '&lt;') + '</pre>' : '');
+    out.appendChild(d);
+    if (ok) passed++; else failed++;
+  }
+
+  function eq(name, actual, expected) {
+    var ok = JSON.stringify(actual) === JSON.stringify(expected);
+    log(name, ok, ok ? '' : 'получено: ' + JSON.stringify(actual) + ', ожидалось: ' + JSON.stringify(expected));
+  }
+
+  function has(name, text, needle) {
+    var ok = String(text).indexOf(needle) !== -1;
+    log(name, ok, ok ? '' : 'в тексте нет: ' + needle);
+  }
+
+  /* Ожидаем, что промис завершится ошибкой с подстрокой needle */
+  function fails(name, promise, needle) {
+    return promise.then(function () {
+      log(name, false, 'ошибки не было, а должна была быть');
+    }, function (e) {
+      var ok = !needle || String(e.message).toLowerCase().indexOf(needle.toLowerCase()) !== -1;
+      log(name, ok, ok ? '' : 'текст ошибки: ' + e.message);
+    });
+  }
+
+  function findEvent(week, date, time) {
+    var day = week.days.filter(function (d) { return d.date === date; })[0];
+    return day ? day.events.filter(function (it) { return it.ev.time_start === time; })[0] : null;
+  }
+
+  var tests = [];
+  function test(name, fn) { tests.push({ name: name, fn: fn }); }
+
+  /* ---------------- Справочники ---------------- */
+
+  test('Начальное наполнение: 14 МК, 17 занятий в шаблоне', function () {
+    try { localStorage.removeItem('schedulemk.selftest'); } catch (e) {}
+    Store.use(LocalStore);
+    return LocalStore.restore({})
+      .then(function () { return Seed.run(); })
+      .then(function () { return Promise.all([DB.workshops.all(), DB.template.all()]); })
+      .then(function (r) {
+        eq('МК в списке', r[0].length, 14);
+        eq('Занятий в шаблоне недели', r[1].length, 17);
+        ctx.ws = {};
+        r[0].forEach(function (w) { ctx.ws[w.name] = w; });
+      });
+  });
+
+  test('Состав составного МК «Авторский МК» — 4 МК', function () {
+    return DB.workshops.parts(ctx.ws['Авторский МК'].id).then(function (parts) {
+      eq('Количество вложенных МК', parts.length, 4);
+      eq('Первый в составе', parts[0].name, 'МК по Чубрикам');
+      ctx.macrame = parts[3];
+      eq('Последний в составе', parts[3].name, 'МК по макраме');
+    });
+  });
+
+  test('Контроль дублей МК по наименованию и по ссылке', function () {
+    return DB.workshops.save({ id: ctx.ws['МК по бисеру'].id, name: 'МК по бисеру', url: 'https://marmiha.ru/biser', seats: 6 })
+      .then(function () {
+        return fails('дубль по названию', DB.workshops.save({ name: ' мк  по БИСЕРУ ' }), 'уже есть');
+      })
+      .then(function () {
+        return fails('дубль по ссылке', DB.workshops.save({ name: 'Совсем другой МК', url: 'http://www.marmiha.ru/biser/' }), 'ссылка');
+      });
+  });
+
+  test('Адрес ссылки достраивается до рабочего', function () {
+    eq('без протокола', U.href('marmiha.ru/mk'), 'https://marmiha.ru/mk');
+    eq('с протоколом не трогаем', U.href('http://marmiha.ru'), 'http://marmiha.ru');
+    eq('https не трогаем', U.href('https://marmiha.ru/mk?a=1'), 'https://marmiha.ru/mk?a=1');
+    eq('пусто остаётся пустым', U.href(''), '');
+    eq('лишние слеши в начале убираются', U.href('//marmiha.ru'), 'https://marmiha.ru');
+    return Promise.resolve();
+  });
+
+  test('Контроль дублей мастера по ФИО', function () {
+    return DB.masters.save({ fio: 'Иванова Мария Петровна', phone: '+7 900 111-22-33' })
+      .then(function (m) {
+        ctx.master = m;
+        return fails('дубль мастера', DB.masters.save({ fio: 'иванова мария петровна' }), 'уже есть');
+      });
+  });
+
+  test('Контроль дублей клиента по ФИО + телефон', function () {
+    return DB.clients.save({ fio: 'Петрова Анна', phone: '8 (900) 222-33-44' })
+      .then(function (c) {
+        ctx.client1 = c;
+        eq('Наименование клиента', c.title, 'Петрова Анна, 8 (900) 222-33-44');
+        return fails('дубль клиента', DB.clients.save({ fio: 'петрова анна', phone: '+79002223344' }), 'уже есть');
+      })
+      .then(function () {
+        return DB.clients.save({ fio: 'Петрова Анна', phone: '+7 900 555-66-77' })
+          .then(function (c2) { ctx.client2 = c2; log('тот же ФИО с другим телефоном — это другой клиент', true); },
+                function (e) { log('тот же ФИО с другим телефоном — это другой клиент', false, e.message); });
+      });
+  });
+
+  /* ---------------- Заполнение недели ---------------- */
+
+  test('Заполнение пустой недели по шаблону', function () {
+    return DB.planWeekFill(MON).then(function (plan) {
+      eq('Занятий к созданию', plan.toCreate.length, 17);
+      eq('Дней с уже введёнными занятиями', plan.busyDates.length, 0);
+      return DB.fillWeek(MON, 'add');
+    }).then(function (res) {
+      eq('Создано занятий', res.created, 17);
+      return DB.loadWeek(MON);
+    }).then(function (week) {
+      ctx.week = week;
+      eq('Понедельник — 3 занятия', week.days[0].events.length, 3);
+      eq('Вторник — выходной', week.days[1].events.length, 0);
+      eq('Суббота — 4 занятия', week.days[5].events.length, 4);
+      eq('Первое занятие недели', week.days[0].events[0].workshop.name, 'Свободная мастерская');
+    });
+  });
+
+  test('Повторное заполнение не создаёт дублей', function () {
+    return DB.planWeekFill(MON).then(function (plan) {
+      eq('Занятий к созданию при повторе', plan.toCreate.length, 0);
+      eq('Дней с занятиями', plan.busyDates.length, 6);
+      return DB.fillWeek(MON, 'add');
+    }).then(function (res) {
+      eq('Создано при повторе', res.created, 0);
+    });
+  });
+
+  /* ---------------- Составной МК ---------------- */
+
+  test('Запись в составной МК невозможна', function () {
+    var it = findEvent(ctx.week, MON, '17:30');
+    eq('Понедельник 17:30 — Авторский МК', it.workshop.name, 'Авторский МК');
+    eq('Признак составного', it.isComposite, true);
+    ctx.authorEvent = it.ev.id;
+    return fails('запись в составной МК',
+      DB.bookings.add({ event_id: it.ev.id, client_id: ctx.client1.id, seats: 1 }), 'составной');
+  });
+
+  test('Выбор конкретного МК встаёт вместо составного', function () {
+    return DB.events.pickFromComposite(ctx.authorEvent, ctx.macrame.id)
+      .then(function () { return DB.loadWeek(MON); })
+      .then(function (week) {
+        ctx.week = week;
+        var it = findEvent(week, MON, '17:30');
+        eq('В расписании теперь конкретный МК', it.workshop.name, 'МК по макраме');
+        eq('Видно, из какого составного', it.composite.name, 'Авторский МК');
+        eq('Мест всего', it.capacity, 6);
+        eq('Свободно до записей', it.free, 6);
+      });
+  });
+
+  test('Чужой МК в составной подставить нельзя', function () {
+    var it = findEvent(ctx.week, MON, '13:00');
+    return fails('подстановка МК не из состава',
+      DB.events.pickFromComposite(it.ev.id, ctx.ws['МК по бисеру'].id), 'не входит');
+  });
+
+  /* ---------------- Записи и свободные места ---------------- */
+
+  test('Запись клиента уменьшает свободные места', function () {
+    return DB.bookings.add({ event_id: ctx.authorEvent, client_id: ctx.client1.id, seats: 2 })
+      .then(function () { return DB.loadWeek(MON); })
+      .then(function (week) {
+        ctx.week = week;
+        var it = findEvent(week, MON, '17:30');
+        eq('Занято мест', it.taken, 2);
+        eq('Свободно мест', it.free, 4);
+        eq('Записей на занятии', it.bookings.length, 1);
+      });
+  });
+
+  test('Повторная запись того же клиента отклоняется', function () {
+    return fails('дубль записи',
+      DB.bookings.add({ event_id: ctx.authorEvent, client_id: ctx.client1.id, seats: 1 }), 'уже записан');
+  });
+
+  test('Запись сверх количества мест отклоняется', function () {
+    return fails('перебор мест',
+      DB.bookings.add({ event_id: ctx.authorEvent, client_id: ctx.client2.id, seats: 5 }), 'не хватает мест')
+      .then(function () {
+        return DB.bookings.add({ event_id: ctx.authorEvent, client_id: ctx.client2.id, seats: 4 });
+      })
+      .then(function () { return DB.loadWeek(MON); })
+      .then(function (week) {
+        ctx.week = week;
+        var it = findEvent(week, MON, '17:30');
+        eq('Свободных мест не осталось', it.free, 0);
+        eq('Занято', it.taken, 6);
+      });
+  });
+
+  test('Вернуть составной МК при наличии записей нельзя', function () {
+    return fails('откат составного с записями', DB.events.resetComposite(ctx.authorEvent), 'записи');
+  });
+
+  test('Смена МК у занятия с записями запрещена', function () {
+    var it = findEvent(ctx.week, MON, '17:30');
+    return fails('смена МК с записями', DB.events.save({
+      id: it.ev.id, date: it.ev.date, time_start: it.ev.time_start, time_end: it.ev.time_end,
+      workshop_id: ctx.ws['МК по бисеру'].id
+    }), 'записи');
+  });
+
+  test('Удаление занятия с записями — только принудительно', function () {
+    var it = findEvent(ctx.week, MON, '15:00');
+    ctx.spare = it.ev.id;
+    return fails('обычное удаление', DB.events.remove(ctx.authorEvent), 'записаны')
+      .then(function () { return DB.events.remove(ctx.spare); })
+      .then(function () { return DB.loadWeek(MON); })
+      .then(function (week) {
+        eq('Занятие без записей удалилось', week.days[0].events.length, 2);
+      });
+  });
+
+  /* ---------------- Дозаполнение недели с уже введёнными данными ---------------- */
+
+  test('Дополнение недели: «пропустить» не трогает занятые дни, «дополнить» добавляет недостающее', function () {
+    return DB.planWeekFill(MON).then(function (plan) {
+      eq('Недостающих занятий', plan.toCreate.length, 1);
+      eq('В режиме «пропустить» добавится', plan.toCreateFree.length, 0);
+      return DB.fillWeek(MON, 'skip');
+    }).then(function (res) {
+      eq('Создано в режиме «пропустить»', res.created, 0);
+      return DB.fillWeek(MON, 'add');
+    }).then(function (res) {
+      eq('Создано в режиме «дополнить»', res.created, 1);
+      return DB.loadWeek(MON);
+    }).then(function (week) {
+      ctx.week = week;
+      eq('Понедельник снова 3 занятия', week.days[0].events.length, 3);
+      var it = findEvent(week, MON, '17:30');
+      eq('Записи клиентов на месте', it.bookings.length, 2);
+    });
+  });
+
+  /* ---------------- Перенос, отмена ---------------- */
+
+  test('Перенос занятия на другую дату вместе с записями', function () {
+    var target = U.addDays(MON, 2);
+    return DB.events.move(ctx.authorEvent, target, '19:00', '21:00')
+      .then(function () { return DB.loadWeek(MON); })
+      .then(function (week) {
+        var it = findEvent(week, target, '19:00');
+        eq('Занятие на новой дате', !!it, true);
+        eq('Записи переехали', it.bookings.length, 2);
+        return DB.events.move(ctx.authorEvent, MON, '17:30', '20:00');
+      });
+  });
+
+  test('Отменённое занятие не считается в свободных местах', function () {
+    var it = findEvent(ctx.week, MON, '13:00');
+    return DB.events.setStatus(it.ev.id, 'cancelled')
+      .then(function () { return DB.loadWeek(MON); })
+      .then(function (week) {
+        var it2 = findEvent(week, MON, '13:00');
+        eq('Статус занятия', it2.ev.status, 'cancelled');
+        return DB.events.setStatus(it.ev.id, 'planned');
+      });
+  });
+
+  /* ---------------- Выгрузки ---------------- */
+
+  test('Текст поста для Telegram', function () {
+    return DB.loadWeek(MON).then(function (week) {
+      var txt = ExportWeek.telegramText(week, { seats: true, price: false, links: false, showOff: true });
+      has('заголовок', txt, 'РАСПИСАНИЕ НА НЕДЕЛЮ');
+      has('неделя', txt, '5–11 октября 2026');
+      has('выходной', txt, '— выходной —');
+      has('занятие из шаблона', txt, 'Курс вязания крючком (дети)');
+      has('подставленный МК', txt, 'МК по макраме');
+      has('мест нет', txt, 'мест нет');
+      ctx.tg = txt;
+    });
+  });
+
+  test('Подпись студии в посте', function () {
+    return ExportWeek.loadSignature().then(function (sig) {
+      has('в подписи адрес', sig, 'ТЦ «Градъ», ул. Солнечная, 3А стр. 1, цокольный этаж, павильон 30');
+      has('в подписи телефон и сайт', sig, 'Запись: +7 925 042 777 2 · marmiha.ru');
+      return DB.loadWeek(MON).then(function (week) {
+        var txt = ExportWeek.telegramText(week, { footer: sig });
+        has('подпись попала в пост', txt, 'павильон 30');
+        eq('подпись стоит в самом конце', txt.trim().slice(-10), 'marmiha.ru');
+        log('старой подписи больше нет', txt.indexOf('Запись по телефону или в сообщения группы') === -1);
+        var html = ExportWeek.printHtml(week, { footer: sig });
+        has('подпись в печатной форме', html, 'павильон 30');
+        has('перенос строки в печатной форме', html, '<br>');
+      });
+    });
+  });
+
+  test('Изменённая подпись сохраняется', function () {
+    return ExportWeek.saveSignature('Студия КиТ · marmiha.ru')
+      .then(function () { return ExportWeek.loadSignature(); })
+      .then(function (sig) {
+        eq('подпись прочиталась обратно', sig, 'Студия КиТ · marmiha.ru');
+        return ExportWeek.saveSignature(ExportWeek.defaultSignature);
+      })
+      .then(function () { return ExportWeek.loadSignature(); })
+      .then(function (sig) { eq('подпись заменяется, а не дублируется', sig, ExportWeek.defaultSignature); });
+  });
+
+  test('Печатная форма недели', function () {
+    return DB.loadWeek(MON).then(function (week) {
+      var html = ExportWeek.printHtml(week, {
+        seats: true, price: true, footer: 'Студия', logoSrc: 'app/img/logo-kit.jpg'
+      });
+      has('заголовок', html, 'Расписание мастер-классов');
+      has('дни недели', html, 'Воскресенье');
+      has('свободные места', html, 'свободно');
+      has('подпись', html, 'Студия');
+      has('логотип', html, '<img class="p-logo" src="app/img/logo-kit.jpg"');
+      has('по умолчанию крупный размер', html, 'class="p-root sz-l"');
+
+      var xl = ExportWeek.printHtml(week, { size: 'xl', logoSrc: 'x.svg' });
+      has('очень крупный размер', xl, 'class="p-root sz-xl"');
+      var m = ExportWeek.printHtml(week, { size: 'm', logoSrc: 'x.svg' });
+      has('обычный размер', m, 'class="p-root "');
+
+      var noLogo = ExportWeek.printHtml(week, { logo: false, logoSrc: 'app/img/logo-kit.jpg' });
+      log('логотип можно выключить', noLogo.indexOf('p-logo') === -1);
+    });
+  });
+
+  test('Ссылки на МК в печатной форме', function () {
+    /* «МК по бисеру» получил ссылку в проверке дублей выше */
+    return DB.loadWeek(MON).then(function (week) {
+      var html = ExportWeek.printHtml(week, { seats: true });
+      has('название МК — ссылка', html, '<a class="p-link" href="https://marmiha.ru/biser">МК по бисеру</a>');
+      log('МК без ссылки остаётся текстом',
+        html.indexOf('<a class="p-link" href="">') === -1 &&
+        html.indexOf('>Свободная мастерская<') !== -1);
+
+      var off = ExportWeek.printHtml(week, { seats: true, links: false });
+      log('ссылки можно отключить', off.indexOf('p-link') === -1 && off.indexOf('МК по бисеру') !== -1);
+    });
+  });
+
+  test('Выгрузка и загрузка резервной копии', function () {
+    var backup;
+    return LocalStore.dump().then(function (d) {
+      backup = JSON.parse(JSON.stringify(d));
+      eq('В выгрузке есть записи клиентов', backup.bookings.length > 0, true);
+      return LocalStore.restore({});
+    }).then(function () {
+      return DB.workshops.all();
+    }).then(function (ws) {
+      eq('После очистки МК нет', ws.length, 0);
+      return LocalStore.restore(backup);
+    }).then(function () {
+      return Promise.all([DB.workshops.all(), DB.loadWeek(MON)]);
+    }).then(function (r) {
+      eq('МК восстановлены', r[0].length, 14);
+      var it = findEvent(r[1], MON, '17:30');
+      eq('Записи восстановлены', it.bookings.length, 2);
+    });
+  });
+
+  test('Очистка недели сохраняет занятия с записями', function () {
+    return DB.clearWeek(MON, false).then(function (res) {
+      eq('Оставлено занятий с записями', res.kept, 1);
+      return DB.loadWeek(MON);
+    }).then(function (week) {
+      var left = week.days.reduce(function (n, d) { return n + d.events.length; }, 0);
+      eq('В неделе осталось одно занятие', left, 1);
+    });
+  });
+
+  test('Справочники защищены от удаления при использовании', function () {
+    return fails('удаление клиента с записями', DB.clients.remove(ctx.client1.id), 'записи')
+      .then(function () { return fails('удаление МК из расписания', DB.workshops.remove(ctx.macrame.id), 'расписании'); })
+      .then(function () { return fails('удаление МК из шаблона', DB.workshops.remove(ctx.ws['Свободная мастерская'].id), 'шаблоне'); });
+  });
+
+  /* ---------------- Запуск ---------------- */
+
+  tests.reduce(function (p, t) {
+    return p.then(function () {
+      var h = document.createElement('div');
+      h.innerHTML = '<b style="display:block;margin-top:10px">' + t.name + '</b>';
+      out.appendChild(h);
+      return Promise.resolve().then(t.fn).catch(function (e) {
+        log(t.name + ' — необработанная ошибка', false, (e && e.stack) || e);
+      });
+    });
+  }, Promise.resolve()).then(function () {
+    var sum = document.getElementById('sum');
+    sum.textContent = 'Проверок пройдено: ' + passed + ', провалено: ' + failed;
+    sum.className = 'sum ' + (failed ? 'red' : 'green');
+    document.title = (failed ? 'FAIL ' : 'OK ') + passed + '/' + (passed + failed);
+    try { localStorage.removeItem('schedulemk.selftest'); } catch (e) {}
+  });
+})();
+</script>
+</body>
+</html>

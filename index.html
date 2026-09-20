@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Расписание МК</title>
+<link rel="stylesheet" href="app/css/style.css">
+</head>
+<body>
+
+<header class="topbar no-print">
+  <div class="brand">Расписание мастер-классов</div>
+  <nav class="tabs" id="tabs">
+    <button class="tab" data-view="schedule">Расписание</button>
+    <button class="tab" data-view="template">Шаблон недели</button>
+    <button class="tab" data-view="workshops">Мастер-классы</button>
+    <button class="tab" data-view="masters">Мастера</button>
+    <button class="tab" data-view="clients">Клиенты</button>
+    <button class="tab" data-view="data">Данные</button>
+  </nav>
+</header>
+
+<main id="view" class="view"></main>
+
+<div id="modal-root"></div>
+<div id="toast-root" class="toast-root no-print"></div>
+
+<!-- Supabase: библиотека грузится из интернета, локально её просто не будет — это нормально -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="app/js/config.js"></script>
+
+<script src="app/js/util.js"></script>
+<script src="app/js/store-local.js"></script>
+<script src="app/js/store-supabase.js"></script>
+<script src="app/js/auth.js"></script>
+<script src="app/js/db.js"></script>
+<script src="app/js/seed.js"></script>
+<script src="app/js/ui.js"></script>
+<script src="app/js/pickers.js"></script>
+<script src="app/js/view-schedule.js"></script>
+<script src="app/js/view-template.js"></script>
+<script src="app/js/view-workshops.js"></script>
+<script src="app/js/view-masters.js"></script>
+<script src="app/js/view-clients.js"></script>
+<script src="app/js/view-data.js"></script>
+<script src="app/js/export-week.js"></script>
+<script src="app/js/main.js"></script>
+
+</body>
+</html>

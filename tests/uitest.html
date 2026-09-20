@@ -1,0 +1,875 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Автотесты форм — Расписание МК</title>
+<link rel="stylesheet" href="../app/css/style.css">
+<style>
+ .t{padding:4px 8px; border-left:4px solid #ccc; margin:3px 0; background:#fff}
+ .ok{border-color:#2e7d52}
+ .fail{border-color:#b3403a; background:#fbeeed}
+ .sum{margin:12px 0; font-weight:700; padding:8px; background:#fff; border-radius:8px}
+ .sum.green{color:#2e7d52} .sum.red{color:#b3403a}
+ #stage{position:absolute; left:-9999px; top:0; width:1100px}
+</style>
+</head>
+<body>
+<div class="view">
+  <h1>Автотесты форм и диалогов</h1>
+  <div class="sum" id="sum">выполняются…</div>
+  <div id="out"></div>
+</div>
+
+<div id="stage"><div id="view"></div></div>
+<div id="modal-root"></div>
+<div id="toast-root" class="toast-root"></div>
+
+<script>
+  window.SCHEDULEMK_KEY = 'schedulemk.uitest';
+  window.SCHEDULEMK_LOGO = '../app/img/logo-kit.jpg';   // тесты лежат на уровень глубже index.html
+</script>
+<script src="../app/js/util.js"></script>
+<script src="../app/js/store-local.js"></script>
+<script src="../app/js/db.js"></script>
+<script src="../app/js/seed.js"></script>
+<script src="../app/js/ui.js"></script>
+<script src="../app/js/pickers.js"></script>
+<script src="../app/js/view-schedule.js"></script>
+<script src="../app/js/view-template.js"></script>
+<script src="../app/js/view-workshops.js"></script>
+<script src="../app/js/view-masters.js"></script>
+<script src="../app/js/view-clients.js"></script>
+<script src="../app/js/view-data.js"></script>
+<script src="../app/js/export-week.js"></script>
+<script>
+/* Проверяем, что экраны и модальные окна собираются и реагируют на клики.
+   Работает на отдельном ключе localStorage. */
+(function () {
+  var out = document.getElementById('out');
+  var passed = 0, failed = 0;
+  var MON = U.weekStart(U.today());
+  var stage = document.getElementById('view');
+
+  window.onerror = function (msg, src, line) {
+    log('необработанная ошибка в коде', false, msg + ' (' + String(src).split('/').pop() + ':' + line + ')');
+  };
+
+  function log(name, ok, detail) {
+    var d = document.createElement('div');
+    d.className = 't ' + (ok ? 'ok' : 'fail');
+    d.innerHTML = (ok ? '✔ ' : '✘ ') + name + (detail ? '<pre>' + String(detail).replace(/</g, '&lt;') + '</pre>' : '');
+    out.appendChild(d);
+    if (ok) passed++; else failed++;
+  }
+  function ok(name, cond, detail) { log(name, !!cond, cond ? '' : (detail || '')); }
+  function eq(name, a, b) { log(name, a === b, a === b ? '' : 'получено ' + JSON.stringify(a) + ', ожидалось ' + JSON.stringify(b)); }
+
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms || 60); }); }
+  function modal() { return document.querySelector('#modal-root .modal-back'); }
+  function mq(sel) { var m = modal(); return m ? m.querySelector(sel) : null; }
+  function mall(sel) { var m = modal(); return m ? m.querySelectorAll(sel) : []; }
+  function btnByText(root, text) {
+    return Array.prototype.filter.call((root || document).querySelectorAll('button'), function (b) {
+      return b.textContent.trim().indexOf(text) === 0;
+    })[0];
+  }
+  function closeModal() {
+    var m = modal();
+    if (m) m.querySelector('[data-x]').click();
+    return wait(40);
+  }
+
+  var steps = [], ctxMaster = null;
+  /* только сетка дней: в шапке фильтра теперь тоже есть названия МК (чипы) */
+  function daysHtml() {
+    var box = stage.querySelector('[data-days]');
+    return box ? box.innerHTML : stage.innerHTML;
+  }
+  function step(name, fn) { steps.push({ name: name, fn: fn }); }
+
+  step('Подготовка данных', function () {
+    try { localStorage.removeItem('schedulemk.uitest'); } catch (e) {}
+    Store.use(LocalStore);
+    return LocalStore.restore({})
+      .then(function () { return Seed.run(); })
+      .then(function () { return DB.fillWeek(MON, 'add'); })
+      .then(function (r) { eq('занятий создано', r.created, 17); });
+  });
+
+  step('Экран «Расписание» отрисован', function () {
+    return ScheduleView.render(stage).then(function () {
+      ok('есть дни недели', stage.querySelectorAll('.day').length === 7);
+      ok('есть занятия', stage.querySelectorAll('.slot').length === 17);
+      ok('есть кнопка «Записать»', !!stage.querySelector('[data-act=book]'));
+      ok('составной МК показан с кнопкой выбора', !!stage.querySelector('[data-act=pick]'));
+      ok('состав составного виден', stage.innerHTML.indexOf('МК по макраме') !== -1);
+    });
+  });
+
+  step('Ссылки на МК в расписании', function () {
+    return DB.workshops.all().then(function (ws) {
+      function find(n) { return ws.filter(function (w) { return w.name === n; })[0]; }
+      var cer = find('МК по керамике'), mac = find('МК по макраме');
+      return DB.workshops.save({ id: cer.id, name: cer.name, seats: cer.seats, url: 'https://marmiha.ru/keramika' })
+        .then(function () {
+          /* ссылка без протокола — частый случай при ручном вводе */
+          return DB.workshops.save({ id: mac.id, name: mac.name, seats: mac.seats, url: 'marmiha.ru/makrame' });
+        });
+    }).then(function () {
+      return ScheduleView.reload();
+    }).then(function () {
+      var links = stage.querySelectorAll('.slot-title a');
+      ok('название МК со ссылкой стало гиперссылкой', links.length > 0);
+      var cer = Array.prototype.filter.call(links, function (a) { return a.textContent === 'МК по керамике'; })[0];
+      ok('ссылка висит на самом названии', !!cer);
+      eq('адрес ссылки', cer && cer.getAttribute('href'), 'https://marmiha.ru/keramika');
+      eq('открывается в новой вкладке', cer && cer.getAttribute('target'), '_blank');
+      ok('отдельной строки «стр. МК» больше нет', stage.innerHTML.indexOf('стр. МК') === -1);
+
+      var partLinks = stage.querySelectorAll('.parts a');
+      var mac = Array.prototype.filter.call(partLinks, function (a) { return a.textContent === 'МК по макраме'; })[0];
+      ok('вложенный МК составного — тоже гиперссылка', !!mac);
+      eq('адрес без протокола дополнен до https', mac && mac.getAttribute('href'), 'https://marmiha.ru/makrame');
+
+      var noLink = Array.prototype.filter.call(stage.querySelectorAll('.parts li'), function (li) {
+        return li.textContent === 'МК по Чубрикам';
+      })[0];
+      ok('МК без ссылки остаётся обычным текстом', noLink && !noLink.querySelector('a'));
+      ok('МК без ссылки в строке занятия — без гиперссылки',
+        !Array.prototype.some.call(stage.querySelectorAll('.slot-title a'), function (a) {
+          return a.textContent === 'Свободная мастерская';
+        }));
+    });
+  });
+
+  step('Диалог выбора МК вместо составного', function () {
+    stage.querySelector('[data-act=pick]').click();
+    return wait(150).then(function () {
+      ok('диалог открыт', !!modal());
+      var names = Array.prototype.map.call(mall('.modal-foot button'), function (b) { return b.textContent.trim(); });
+      eq('вариантов выбора (4 МК + Отмена)', names.length, 5);
+      ok('в вариантах есть «МК по макраме»', names.indexOf('МК по макраме') !== -1, names.join(' | '));
+      return closeModal();
+    });
+  });
+
+  step('Форма записи клиента', function () {
+    stage.querySelector('[data-act=book]').click();
+    return wait(200).then(function () {
+      ok('окно записи открыто', !!modal());
+      ok('есть поиск клиента', !!mq('[data-cl] input'));
+      ok('есть количество мест', !!mq('[name=seats]'));
+      ok('показаны свободные места', (modal() || document.body).textContent.indexOf('свободно') !== -1);
+      return closeModal();
+    });
+  });
+
+  step('Создание клиента прямо из поля поиска', function () {
+    stage.querySelector('[data-act=book]').click();
+    return wait(200).then(function () {
+      var inp = mq('[data-cl] input');
+      inp.value = 'Сидорова Ольга';
+      inp.dispatchEvent(new Event('input'));
+      return wait(60);
+    }).then(function () {
+      var newItem = mq('[data-cl] .picker-new');
+      ok('в списке есть пункт создания', !!newItem);
+      newItem.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      return wait(200);
+    }).then(function () {
+      var forms = document.querySelectorAll('#modal-root .modal-back');
+      eq('открылась карточка клиента поверх записи', forms.length, 2);
+      var top = forms[1];
+      eq('ФИО подставлено из поиска', top.querySelector('[name=fio]').value, 'Сидорова Ольга');
+      top.querySelector('[name=phone]').value = '+7 900 000-00-01';
+      btnByText(top.querySelector('.modal-foot'), 'Сохранить').click();
+      return wait(300);
+    }).then(function () {
+      eq('карточка клиента закрылась', document.querySelectorAll('#modal-root .modal-back').length, 1);
+      ok('клиент выбран в поле', (mq('[data-cl] .chosen') || {}).hidden === false);
+      var seats = mq('[name=seats]');
+      seats.value = '2';
+      btnByText(modal().querySelector('.modal-foot'), 'Записать').click();
+      return wait(400);
+    }).then(function () {
+      eq('окно записи закрылось', document.querySelectorAll('#modal-root .modal-back').length, 0);
+      return DB.loadWeek(MON);
+    }).then(function (week) {
+      var total = 0, taken = 0;
+      week.days.forEach(function (d) {
+        d.events.forEach(function (it) { total += it.bookings.length; taken += it.taken; });
+      });
+      eq('запись появилась', total, 1);
+      eq('занято мест', taken, 2);
+      ok('в расписании видно клиента', stage.innerHTML.indexOf('Сидорова Ольга') !== -1);
+    });
+  });
+
+  step('Форма занятия', function () {
+    stage.querySelector('[data-act=edit]').click();
+    return wait(250).then(function () {
+      ok('есть дата', !!mq('[name=date]'));
+      ok('есть время начала', !!mq('[name=time_start]'));
+      ok('МК подставлен', !!mq('[data-ws] .chosen'));
+      ok('видно название МК', (mq('[data-ws] .chosen') || {}).textContent.indexOf('мастерская') !== -1);
+      return closeModal();
+    });
+  });
+
+  step('Форма переноса', function () {
+    stage.querySelector('[data-act=move]').click();
+    return wait(200).then(function () {
+      ok('есть новая дата', !!mq('[name=date]'));
+      ok('заполнено текущее время', (mq('[name=time_start]') || {}).value === '13:00');
+      return closeModal();
+    });
+  });
+
+  step('Заполнение недели, когда всё уже на месте', function () {
+    btnByText(stage.querySelector('.week-bar'), 'Заполнить по шаблону').click();
+    return wait(300).then(function () {
+      var txt = modal() ? modal().textContent : document.getElementById('toast-root').textContent;
+      ok('программа сообщила, что добавлять нечего', txt.indexOf('соответствует шаблону') !== -1, txt.slice(0, 200));
+      return closeModal();
+    });
+  });
+
+  step('Диалог «дополнить / пропустить» при уже введённых данных', function () {
+    /* убираем одно занятие среды — появится недостающее по шаблону */
+    return DB.loadWeek(MON).then(function (week) {
+      var wed = week.days[2].events[1];
+      return DB.events.remove(wed.ev.id);
+    }).then(function () {
+      return ScheduleView.reload();
+    }).then(function () {
+      btnByText(stage.querySelector('.week-bar'), 'Заполнить по шаблону').click();
+      return wait(300);
+    }).then(function () {
+      ok('диалог открыт', !!modal());
+      var txt = modal().textContent;
+      ok('перечислены дни с занятиями', txt.indexOf('уже есть занятия') !== -1);
+      ok('указано число записей клиентов', txt.indexOf('записей клиентов') !== -1, txt.slice(0, 300));
+      ok('обещано ничего не удалять', txt.indexOf('не удаляются') !== -1);
+      var names = Array.prototype.map.call(mall('.modal-foot button'), function (b) { return b.textContent.trim(); });
+      eq('варианты ответа', names.join('|'), 'Отмена|Дополнить|Пропустить занятые дни');
+      btnByText(modal().querySelector('.modal-foot'), 'Дополнить').click();
+      return wait(400);
+    }).then(function () {
+      return DB.loadWeek(MON);
+    }).then(function (week) {
+      eq('среда снова из двух занятий', week.days[2].events.length, 2);
+      var total = 0;
+      week.days.forEach(function (d) { d.events.forEach(function (it) { total += it.bookings.length; }); });
+      eq('записи клиентов на месте', total, 1);
+    });
+  });
+
+  step('Окно поста для Telegram', function () {
+    btnByText(stage.querySelector('.week-bar'), 'Пост для Telegram').click();
+    return wait(250).then(function () {
+      var ta = mq('[data-text]');
+      ok('текст сформирован', !!ta && ta.value.length > 100);
+      ok('есть заголовок', ta.value.indexOf('РАСПИСАНИЕ НА НЕДЕЛЮ') !== -1);
+      ok('подпись подставлена в поле', mq('[name=footer]').value.indexOf('павильон 30') !== -1);
+      ok('адрес студии в посте', ta.value.indexOf('ТЦ «Градъ»') !== -1);
+      ok('телефон и сайт в посте', ta.value.indexOf('+7 925 042 777 2 · marmiha.ru') !== -1);
+      var cb = mq('[name=links]');
+      cb.checked = true; cb.dispatchEvent(new Event('input'));
+      ok('галочки перестраивают текст', mq('[data-text]').value.length > 0);
+      var f = mq('[name=footer]');
+      f.value = 'Другая подпись'; f.dispatchEvent(new Event('input'));
+      f.dispatchEvent(new Event('change'));
+      return wait(120).then(function () {
+        ok('правка подписи сразу видна в посте', mq('[data-text]').value.indexOf('Другая подпись') !== -1);
+        return closeModal();
+      });
+    }).then(function () {
+      return ExportWeek.loadSignature();
+    }).then(function (sig) {
+      eq('правка подписи запомнилась', sig, 'Другая подпись');
+      return ExportWeek.saveSignature(ExportWeek.defaultSignature);
+    });
+  });
+
+  step('Окно печати', function () {
+    btnByText(stage.querySelector('.week-bar'), 'Печать / PDF').click();
+    return wait(250).then(function () {
+      var pv = mq('[data-preview]');
+      ok('предпросмотр построен', !!pv && pv.innerHTML.indexOf('p-table') !== -1);
+      ok('подпись студии подставлена в лист', pv.textContent.indexOf('павильон 30') !== -1);
+
+      var img = pv.querySelector('img.p-logo');
+      ok('логотип вставлен в форму', !!img);
+      ok('логотип берётся из файла проекта', img && img.getAttribute('src').indexOf('app/img/logo-kit') !== -1,
+        img ? img.getAttribute('src').slice(0, 60) : '');
+      ok('логотип реально загрузился', !!img && img.complete && img.naturalWidth > 0,
+        img ? 'naturalWidth=' + img.naturalWidth : 'нет картинки');
+      ok('кнопка замены логотипа есть', !!mq('[data-logo-pick]'));
+      ok('кнопка возврата скрыта, пока логотип стандартный', mq('[data-logo-reset]').hidden === true);
+
+      ok('по умолчанию крупный размер', pv.querySelector('.p-root').className.indexOf('sz-l') !== -1);
+      var sz = mq('[name=size]');
+      sz.value = 'xl'; sz.dispatchEvent(new Event('change'));
+      return wait(60);
+    }).then(function () {
+      ok('размер «очень крупный» применился',
+        mq('[data-preview]').querySelector('.p-root').className.indexOf('sz-xl') !== -1);
+      var cb = mq('[name=logo]');
+      cb.checked = false; cb.dispatchEvent(new Event('change'));
+      return wait(60);
+    }).then(function () {
+      ok('логотип можно выключить', !mq('[data-preview]').querySelector('img.p-logo'));
+      var cb = mq('[name=logo]');
+      cb.checked = true; cb.dispatchEvent(new Event('change'));
+      var f = mq('[name=footer]');
+      f.value = 'Студия КиТ'; f.dispatchEvent(new Event('input'));
+      return wait(60);
+    }).then(function () {
+      ok('правка подписи попадает в форму', mq('[data-preview]').textContent.indexOf('Студия КиТ') !== -1);
+      return closeModal();
+    });
+  });
+
+  step('Ссылки в печатной форме: кликаются в PDF, но не выглядят ссылками', function () {
+    btnByText(stage.querySelector('.week-bar'), 'Печать / PDF').click();
+    return wait(400).then(function () {
+      var pv = mq('[data-preview]');
+      var links = pv.querySelectorAll('a.p-link');
+      ok('в листе есть ссылки', links.length >= 2, 'найдено ' + links.length);
+
+      var cer = Array.prototype.filter.call(links, function (a) { return a.textContent === 'МК по керамике'; })[0];
+      var mac = Array.prototype.filter.call(links, function (a) { return a.textContent === 'МК по макраме'; })[0];
+      ok('название МК — ссылка', !!cer);
+      eq('адрес в листе', cer && cer.getAttribute('href'), 'https://marmiha.ru/keramika');
+      ok('вложенный МК составного — тоже ссылка', !!mac, 'состав печатается строкой с ссылками');
+      eq('адрес вложенного', mac && mac.getAttribute('href'), 'https://marmiha.ru/makrame');
+
+      var st = getComputedStyle(cer);
+      var parent = getComputedStyle(cer.parentElement);
+      eq('без подчёркивания', st.textDecorationLine, 'none');
+      eq('цвет как у обычного текста', st.color, parent.color);
+      return closeModal();
+    });
+  });
+
+  step('Расписание влезает на один лист A4', function () {
+    return DB.loadWeek(MON).then(function (week) {
+      var limit = ExportWeek.usableHeightPx();
+      var base = { m: 'обычный', l: 'крупный', xl: 'очень крупный' };
+      ['m', 'l', 'xl'].forEach(function (size) {
+        var res = ExportWeek.fitToPage(week, { size: size, seats: true, logoSrc: window.SCHEDULEMK_LOGO, footer: 'Подпись' });
+        ok('размер «' + base[size] + '» умещается на лист',
+          res.fits && res.height <= limit,
+          'высота ' + res.height.toFixed(0) + 'px при пределе ' + limit.toFixed(0) + 'px');
+        ok('кегль не ушёл ниже разумного (' + base[size] + ')', res.fontPt >= 7.5);
+      });
+
+      /* без подгонки «очень крупный» действительно не влезает — значит, проверка честная */
+      var raw = ExportWeek.printHtml(week, { size: 'xl', seats: true, logoSrc: window.SCHEDULEMK_LOGO, footer: 'Подпись' });
+      ok('без подгонки «очень крупный» выходит за лист', ExportWeek.measureHeight(raw) > limit);
+
+      /* «крупный» должен остаться крупным, а не схлопнуться */
+      var l = ExportWeek.fitToPage(week, { size: 'l', seats: true, logoSrc: window.SCHEDULEMK_LOGO, footer: 'Подпись' });
+      ok('«крупный» остаётся близко к 13 pt', l.fontPt >= 11.5, 'получилось ' + l.fontPt.toFixed(1) + ' pt');
+    });
+  });
+
+  step('Окно печати показывает, влезает ли лист', function () {
+    btnByText(stage.querySelector('.week-bar'), 'Печать / PDF').click();
+    return wait(400).then(function () {
+      var fit = mq('[data-fit]');
+      ok('индикатор показан', !!fit && fit.textContent.length > 0);
+      ok('по умолчанию помещается на один лист',
+        fit.className.indexOf('ok') !== -1 && fit.textContent.indexOf('Помещается на один лист') === 0,
+        fit.textContent);
+      ok('предпросмотр — лист A4', !!mq('.p-sheet .p-sheet-inner .p-root'));
+
+      var cb = mq('[name=fit]'), sz = mq('[name=size]');
+      cb.checked = false; sz.value = 'xl';
+      cb.dispatchEvent(new Event('change')); sz.dispatchEvent(new Event('change'));
+      return wait(200);
+    }).then(function () {
+      var fit = mq('[data-fit]');
+      ok('без подгонки честно предупреждает о втором листе',
+        fit.className.indexOf('over') !== -1 && fit.textContent.indexOf('Не помещается') === 0,
+        fit.textContent);
+      var cb = mq('[name=fit]');
+      cb.checked = true; cb.dispatchEvent(new Event('change'));
+      return wait(250);
+    }).then(function () {
+      var fit = mq('[data-fit]');
+      ok('с подгонкой «очень крупный» тоже влезает', fit.className.indexOf('ok') !== -1, fit.textContent);
+      ok('сообщается об уменьшении шрифта', fit.textContent.indexOf('шрифт уменьшен') !== -1, fit.textContent);
+      return closeModal();
+    });
+  });
+
+  step('Замена логотипа своим файлом', function () {
+    var png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    return ExportWeek.saveLogo(png)
+      .then(function () { return ExportWeek.loadLogo(); })
+      .then(function (src) {
+        eq('свой логотип сохранился', src, png);
+        btnByText(stage.querySelector('.week-bar'), 'Печать / PDF').click();
+        return wait(300);
+      })
+      .then(function () {
+        var img = mq('[data-preview] img.p-logo');
+        ok('в форме стоит свой логотип', !!img && img.getAttribute('src').indexOf('data:image/png') === 0);
+        ok('появилась кнопка возврата', mq('[data-logo-reset]').hidden === false);
+        mq('[data-logo-reset]').click();
+        return wait(250);
+      })
+      .then(function () {
+        var img = mq('[data-preview] img.p-logo');
+        ok('вернулся стандартный логотип', !!img && img.getAttribute('src').indexOf('logo-kit') !== -1);
+        return closeModal();
+      })
+      .then(function () { return ExportWeek.loadLogo(); })
+      .then(function (src) { eq('в настройках снова стандартный', src, ExportWeek.defaultLogo); });
+  });
+
+  step('Карточка МК: состав составного', function () {
+    WorkshopsView.openForm(null);
+    return wait(250).then(function () {
+      ok('есть название', !!mq('[name=name]'));
+      ok('есть ссылка', !!mq('[name=url]'));
+      ok('есть места и стоимость', !!mq('[name=seats]') && !!mq('[name=price]'));
+      ok('блок состава скрыт', mq('[data-comp]').hidden === true);
+      var cb = mq('[name=is_composite]');
+      cb.checked = true; cb.dispatchEvent(new Event('change'));
+      ok('блок состава открылся', mq('[data-comp]').hidden === false);
+      ok('поле мест заблокировано у составного', mq('[name=seats]').disabled === true);
+      return wait(80);
+    }).then(function () {
+      var inp = mq('[data-addpart] input');
+      inp.value = 'макраме'; inp.dispatchEvent(new Event('input'));
+      return wait(60);
+    }).then(function () {
+      var item = mq('[data-addpart] .picker-item');
+      ok('поиск нашёл МК по части слова', !!item && item.textContent.indexOf('макраме') !== -1);
+      item.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      return wait(150);
+    }).then(function () {
+      ok('МК добавлен в состав', mq('[data-parts]').textContent.indexOf('МК по макраме') !== -1);
+      mq('[name=name]').value = 'Сборный МК выходного дня';
+      btnByText(modal().querySelector('.modal-foot'), 'Сохранить').click();
+      return wait(300);
+    }).then(function () {
+      return DB.workshops.all();
+    }).then(function (ws) {
+      var w = ws.filter(function (x) { return x.name === 'Сборный МК выходного дня'; })[0];
+      ok('новый составной МК сохранён', !!w && w.is_composite === true);
+      return w ? DB.workshops.parts(w.id) : [];
+    }).then(function (parts) {
+      eq('в составе один МК', parts.length, 1);
+    });
+  });
+
+  step('Карточка МК: контроль дублей показывается в окне', function () {
+    WorkshopsView.openForm(null);
+    return wait(250).then(function () {
+      mq('[name=name]').value = 'МК по керамике';
+      btnByText(modal().querySelector('.modal-foot'), 'Сохранить').click();
+      return wait(250);
+    }).then(function () {
+      var err = mq('[data-err]');
+      ok('окно осталось открытым', !!modal());
+      ok('показана ошибка о дубле', err && !err.hidden && err.textContent.indexOf('уже есть') !== -1,
+        err ? err.textContent : 'нет блока ошибки');
+      return closeModal();
+    });
+  });
+
+  step('Карточка клиента: наименование собирается из ФИО и телефона', function () {
+    ClientsView.openForm(null);
+    return wait(200).then(function () {
+      var fio = mq('[name=fio]'), ph = mq('[name=phone]');
+      fio.value = 'Кузнецова Мария'; fio.dispatchEvent(new Event('input'));
+      ph.value = '+7 900 123-45-67'; ph.dispatchEvent(new Event('input'));
+      eq('наименование', mq('[data-title]').textContent, 'Кузнецова Мария, +7 900 123-45-67');
+      return closeModal();
+    });
+  });
+
+  step('Экран «Шаблон недели»', function () {
+    return TemplateView.render(stage).then(function () {
+      eq('семь дней', stage.querySelectorAll('.day').length, 7);
+      ok('вторник — выходной', stage.innerHTML.indexOf('выходной / занятий нет') !== -1);
+      eq('занятий в шаблоне', stage.querySelectorAll('.slot').length, 17);
+      stage.querySelector('[data-edit]').click();
+      return wait(250);
+    }).then(function () {
+      eq('в выборе дня недели 7 вариантов', mall('[name=weekday] option').length, 7);
+      ok('МК подставлен', !!mq('[data-ws] .chosen'));
+      return closeModal();
+    });
+  });
+
+  step('Фильтр расписания по МК', function () {
+    return ScheduleView.render(stage).then(function () {
+      ok('поля фильтра на экране', !!stage.querySelector('[data-f-ws] input') && !!stage.querySelector('[data-f-master] input'));
+      ok('кнопка сброса скрыта, пока фильтр пуст', stage.querySelector('[data-f-reset]').hidden === true);
+      ok('в фильтре нельзя случайно создать МК', !stage.querySelector('[data-f-ws] .picker-new'));
+
+      return DB.workshops.all().then(function (ws) {
+        var cer = ws.filter(function (w) { return w.name === 'МК по керамике'; })[0];
+        ScheduleView.state.filter.workshop_ids = [cer.id];
+        ScheduleView.state.filter.master_ids = [];
+        return ScheduleView.reload();
+      });
+    }).then(function () {
+      var slots = stage.querySelectorAll('.slot');
+      eq('в неделе осталась только керамика (сб и вс)', slots.length, 2);
+      ok('дни без керамики скрыты', stage.querySelectorAll('.day').length === 2);
+      ok('счётчик показывает, сколько скрыто',
+        stage.querySelector('[data-summary]').textContent.indexOf('Показано занятий: 2 из 17') === 0,
+        stage.querySelector('[data-summary]').textContent);
+      ok('кнопка сброса появилась', stage.querySelector('[data-f-reset]').hidden === false);
+    });
+  });
+
+  step('Несколько МК в фильтре складываются по «или»', function () {
+    return DB.workshops.all().then(function (ws) {
+      function id(n) { return ws.filter(function (w) { return w.name === n; })[0].id; }
+      ScheduleView.state.filter.workshop_ids = [id('МК по керамике'), id('МК по бисеру')];
+      return ScheduleView.reload();
+    }).then(function () {
+      eq('керамика (2) плюс бисер (1)', stage.querySelectorAll('.slot').length, 3);
+      ok('есть керамика', daysHtml().indexOf('МК по керамике') !== -1);
+      ok('есть бисер', daysHtml().indexOf('МК по бисеру') !== -1);
+      ok('лишнего нет', daysHtml().indexOf('Свободная мастерская') === -1);
+      ok('счётчик учитывает оба',
+        stage.querySelector('[data-summary]').textContent.indexOf('Показано занятий: 3 из 17') === 0);
+    });
+  });
+
+  step('Множественный выбор в поле фильтра: чипы, удаление, Backspace', function () {
+    return ScheduleView.render(stage).then(function () {
+      var chips = stage.querySelectorAll('[data-f-ws] .chip');
+      eq('выбранное показано чипами', chips.length, 2);
+      ok('в чипе есть название', chips[0].textContent.indexOf('МК по') === 0, chips[0].textContent);
+
+      var list = stage.querySelector('[data-f-ws] input');
+      list.dispatchEvent(new Event('focus'));
+      return wait(80);
+    }).then(function () {
+      var items = stage.querySelectorAll('[data-f-ws] .picker-item');
+      var names = Array.prototype.map.call(items, function (i) { return i.textContent; }).join(' | ');
+      ok('уже выбранные в списке не повторяются',
+        names.indexOf('МК по керамике') === -1 && names.indexOf('МК по бисеру') === -1, names);
+
+      /* добавляем третий МК из списка */
+      var add = Array.prototype.filter.call(items, function (i) {
+        return i.textContent.indexOf('МК по макраме') === 0;
+      })[0];
+      ok('в списке есть ещё не выбранные МК', !!add);
+      add.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      return wait(150);
+    }).then(function () {
+      eq('в фильтре стало три МК', ScheduleView.state.filter.workshop_ids.length, 3);
+      eq('чипов тоже три', stage.querySelectorAll('[data-f-ws] .chip').length, 3);
+      eq('к керамике и бисеру добавились «Авторские МК»', stage.querySelectorAll('.slot').length, 6);
+
+      /* убираем один чип крестиком */
+      stage.querySelector('[data-f-ws] .chip button').click();
+      return wait(150);
+    }).then(function () {
+      eq('осталось два МК', ScheduleView.state.filter.workshop_ids.length, 2);
+      eq('расписание пересчиталось', stage.querySelectorAll('.slot').length, 4);
+
+      /* Backspace в пустом поле убирает последний чип */
+      var input = stage.querySelector('[data-f-ws] input');
+      input.value = '';
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+      return wait(150);
+    }).then(function () {
+      eq('остался один МК', ScheduleView.state.filter.workshop_ids.length, 1);
+      ScheduleView.resetFilter();
+      return wait(100);
+    }).then(function () {
+      eq('сброс убрал все чипы', stage.querySelectorAll('[data-f-ws] .chip').length, 0);
+      eq('вернулись все занятия', stage.querySelectorAll('.slot').length, 17);
+    });
+  });
+
+  step('Фильтр по вложенному МК находит составной', function () {
+    return DB.workshops.all().then(function (ws) {
+      var mac = ws.filter(function (w) { return w.name === 'МК по макраме'; })[0];
+      ScheduleView.state.filter.workshop_ids = [mac.id];
+      return ScheduleView.reload();
+    }).then(function () {
+      var slots = stage.querySelectorAll('.slot');
+      eq('найдены занятия «Авторского МК» (пн, чт, вс)', slots.length, 3);
+      ok('в расписании показан составной МК', stage.innerHTML.indexOf('Авторский МК') !== -1);
+      ok('видно, что макраме входит в состав', stage.innerHTML.indexOf('МК по макраме') !== -1);
+    });
+  });
+
+  step('Фильтр по мастеру', function () {
+    var master;
+    return DB.masters.save({ fio: 'Абрамова Мария', phone: '+7 925 042-77-72' })
+      .then(function (m) {
+        master = m;
+        return DB.workshops.all();
+      })
+      .then(function (ws) {
+        var beads = ws.filter(function (w) { return w.name === 'МК по бисеру'; })[0];
+        return DB.workshops.save({ id: beads.id, name: beads.name, seats: beads.seats, master_id: master.id });
+      })
+      .then(function () {
+        ScheduleView.state.filter.workshop_ids = [];
+        ScheduleView.state.filter.master_ids = [master.id];
+        return ScheduleView.reload();
+      })
+      .then(function () {
+        eq('осталось одно занятие мастера', stage.querySelectorAll('.slot').length, 1);
+        ok('это МК по бисеру', stage.innerHTML.indexOf('МК по бисеру') !== -1);
+        ok('мастер подписан в строке', stage.innerHTML.indexOf('Абрамова Мария') !== -1);
+        ctxMaster = master;
+      });
+  });
+
+  step('МК и мастер вместе складываются по «и»', function () {
+    return DB.workshops.all().then(function (ws) {
+      function id(n) { return ws.filter(function (w) { return w.name === n; })[0].id; }
+      /* бисер ведёт выбранный мастер, керамика — нет */
+      ScheduleView.state.filter.workshop_ids = [id('МК по керамике'), id('МК по бисеру')];
+      ScheduleView.state.filter.master_ids = [ctxMaster.id];
+      return ScheduleView.reload();
+    }).then(function () {
+      eq('осталось пересечение условий', stage.querySelectorAll('.slot').length, 1);
+      ok('это бисер этого мастера', daysHtml().indexOf('МК по бисеру') !== -1);
+      ok('керамика отсеяна мастером', daysHtml().indexOf('МК по керамике') === -1);
+      ScheduleView.state.filter.workshop_ids = [];
+      return ScheduleView.reload();
+    });
+  });
+
+  step('Фильтр переживает листание недель и сбрасывается кнопкой', function () {
+    var monday = ScheduleView.state.monday;
+    ScheduleView.state.monday = U.addDays(monday, 7);
+    return ScheduleView.reload().then(function () {
+      eq('на пустой неделе показано сообщение, а не «занятий нет» по дням',
+        stage.querySelectorAll('.day').length, 0);
+      ok('текст объясняет, что это фильтр',
+        stage.textContent.indexOf('нет занятий по выбранному фильтру') !== -1);
+      ok('фильтр не сбросился сам', ScheduleView.state.filter.master_ids[0] === ctxMaster.id);
+      ScheduleView.state.monday = monday;
+      return ScheduleView.reload();
+    }).then(function () {
+      stage.querySelector('[data-f-reset]').click();
+      return wait(150);
+    }).then(function () {
+      ok('фильтр сброшен', !ScheduleView.state.filter.master_ids.length &&
+        !ScheduleView.state.filter.workshop_ids.length);
+      eq('вернулись все занятия недели', stage.querySelectorAll('.slot').length, 17);
+      eq('дни недели снова все', stage.querySelectorAll('.day').length, 7);
+      ok('кнопка сброса снова скрыта', stage.querySelector('[data-f-reset]').hidden === true);
+    });
+  });
+
+  step('Выгрузки берут то, что на экране', function () {
+    return DB.workshops.all().then(function (ws) {
+      var cer = ws.filter(function (w) { return w.name === 'МК по керамике'; })[0];
+      ScheduleView.state.filter.workshop_ids = [cer.id];
+      return ScheduleView.reload();
+    }).then(function () {
+      var shown = ScheduleView.getWeek(), all = ScheduleView.getFullWeek();
+      function count(w) {
+        return w.days.reduce(function (n, d) { return n + d.events.length; }, 0);
+      }
+      eq('на экране 2 занятия', count(shown), 2);
+      eq('в данных недели по-прежнему 17', count(all), 17);
+
+      var tg = ExportWeek.telegramText(shown, { seats: true });
+      ok('в посте только отфильтрованное', tg.indexOf('МК по керамике') !== -1 &&
+        tg.indexOf('Свободная мастерская') === -1);
+
+      var html = ExportWeek.printHtml(shown, { seats: true });
+      ok('в печатной форме тоже', html.indexOf('МК по керамике') !== -1 &&
+        html.indexOf('Курс вязания') === -1);
+
+      /* очистка недели фильтр не учитывает — предупреждение должно быть */
+      btnByText(stage.querySelector('.week-bar'), 'Очистить неделю').click();
+      return wait(250);
+    }).then(function () {
+      ok('очистка предупреждает про фильтр',
+        modal() && modal().textContent.indexOf('фильтр на очистку не влияет') !== -1,
+        modal() ? modal().textContent : 'окно не открылось');
+      return closeModal();
+    }).then(function () {
+      ScheduleView.resetFilter();
+      return ScheduleView.reload();
+    });
+  });
+
+  step('Телефон: второстепенные действия занятия под «…»', function () {
+    return ScheduleView.render(stage).then(function () {
+      var slot = stage.querySelector('.slot');
+      var more = slot.querySelector('.more-btn[data-act=more]');
+      ok('у занятия есть кнопка «…»', !!more);
+
+      var extra = slot.querySelector('.slot-extra');
+      ok('второстепенные действия вынесены в .slot-extra', !!extra);
+      var hidden = Array.prototype.map.call(extra.querySelectorAll('button'), function (b) {
+        return b.getAttribute('data-act');
+      });
+      eq('под «…» спрятаны перенос, отмена и удаление', hidden.join(','), 'move,cancel,del');
+
+      var visible = Array.prototype.filter.call(slot.querySelectorAll('.slot-actions > button'), function (b) {
+        return b.getAttribute('data-act') !== 'more';
+      }).map(function (b) { return b.getAttribute('data-act'); });
+      eq('на виду остаются запись и правка', visible.join(','), 'book,edit');
+
+      ok('до нажатия список свёрнут', slot.className.indexOf('show-more') === -1);
+      more.click();
+      ok('«…» раскрывает действия', slot.className.indexOf('show-more') !== -1);
+      more.click();
+      ok('повторное нажатие сворачивает', slot.className.indexOf('show-more') === -1);
+    });
+  });
+
+  /*
+   * Медиазапрос нельзя «включить» на лету, поэтому раскладку под телефон меряем
+   * в настоящем окне шириной 390px — во встроенном фрейме с тем же файлом стилей.
+   */
+  function inFrame(width) {
+    return new Promise(function (resolve) {
+      var f = document.createElement('iframe');
+      f.style.cssText = 'position:absolute;left:-9999px;top:0;border:0;height:900px;width:' + width + 'px';
+      f.srcdoc =
+        '<!doctype html><meta charset="utf-8">' +
+        '<link rel="stylesheet" href="../app/css/style.css">' +
+        '<header class="topbar"><nav class="tabs"><button class="tab">Расписание</button></nav></header>' +
+        '<div class="view"><button id="b">Записать</button><input id="i"><textarea id="t"></textarea>' +
+        '<div class="slot"><span class="slot-extra"><button id="e">Перенести</button></span>' +
+        '<button class="more-btn" id="m">…</button></div>' +
+        '<table class="cards-on-phone"><thead id="h"><tr><th>Название</th></tr></thead>' +
+        '<tbody><tr id="r"><td id="d" data-l="Мест">6</td>' +
+        '<td id="act"><button>Изменить</button></td></tr></tbody></table></div>';
+      f.addEventListener('load', function () {
+        setTimeout(function () { resolve(f); }, 120);
+      });
+      document.body.appendChild(f);
+    });
+  }
+
+  function frameStyles(f) {
+    var d = f.contentDocument, w = f.contentWindow;
+    function cs(id) { return w.getComputedStyle(d.getElementById(id)); }
+    return {
+      button: parseFloat(cs('b').minHeight) || parseFloat(cs('b').height),
+      buttonH: d.getElementById('b').getBoundingClientRect().height,
+      input: parseFloat(cs('i').fontSize),
+      textarea: parseFloat(cs('t').fontSize),
+      extra: w.getComputedStyle(d.querySelector('.slot-extra')).display,
+      more: cs('m').display,
+      thead: cs('h').display,
+      td: cs('d').display,
+      tabs: w.getComputedStyle(d.querySelector('.tabs')).overflowX,
+      doc: d
+    };
+  }
+
+  step('Телефон: вёрстка в окне 390px', function () {
+    var phone, desktop;
+    return inFrame(390).then(function (f) {
+      try { phone = frameStyles(f); } catch (e) { phone = null; }
+      if (!phone) {
+        log('замер в окне 390px пропущен (браузер не пускает во фрейм)', true);
+        return null;
+      }
+      ok('кнопка не ниже 44px под палец', phone.buttonH >= 44, 'получилось ' + phone.buttonH.toFixed(0) + 'px');
+      eq('поле ввода 16px — Safari не будет зумить', phone.input, 16);
+      eq('многострочное поле тоже 16px', phone.textarea, 16);
+      eq('второстепенные действия занятия скрыты', phone.extra, 'none');
+      ok('кнопка «…» показана', phone.more !== 'none', 'display: ' + phone.more);
+      eq('шапка таблицы скрыта — идут карточки', phone.thead, 'none');
+      eq('ячейки становятся строками карточки', phone.td, 'block');
+      eq('вкладки прокручиваются, а не переносятся', phone.tabs, 'auto');
+
+      /* контроль: на широком экране всё должно остаться по-старому */
+      return inFrame(900);
+    }).then(function (f) {
+      if (!f) return;
+      desktop = frameStyles(f);
+      ok('на широком экране кнопки прежней высоты', desktop.buttonH < 44,
+        'получилось ' + desktop.buttonH.toFixed(0) + 'px');
+      eq('на широком экране все действия занятия на виду', desktop.extra, 'contents');
+      eq('на широком экране «…» не нужна', desktop.more, 'none');
+      eq('на широком экране справочник остаётся таблицей', desktop.td, 'table-cell');
+    });
+  });
+
+  step('Телефон: карточки справочников и чекбоксы', function () {
+    return WorkshopsView.render(stage).then(function () {
+      var t = stage.querySelector('table');
+      ok('таблица МК помечена как карточная', t.className.indexOf('cards-on-phone') !== -1);
+      var labels = Array.prototype.map.call(t.querySelectorAll('tbody tr:first-child td[data-l]'), function (td) {
+        return td.getAttribute('data-l');
+      });
+      ok('у ячеек есть подписи для карточного вида', labels.length >= 2, labels.join(', '));
+      return MastersView.render(stage);
+    }).then(function () {
+      ok('таблица мастеров карточная', stage.querySelector('table').className.indexOf('cards-on-phone') !== -1);
+      return ClientsView.render(stage);
+    }).then(function () {
+      ok('таблица клиентов карточная', stage.querySelector('table').className.indexOf('cards-on-phone') !== -1);
+      ok('у записей клиента есть подпись', !!stage.querySelector('td[data-l="Записи"]'));
+      WorkshopsView.openForm(null);
+      return wait(300);
+    }).then(function () {
+      var checks = mall('label.check');
+      eq('чекбоксы карточки МК не разъезжаются на узком экране', checks.length, 2);
+      ok('внутри подписи есть сам чекбокс', !!checks[0].querySelector('input[type=checkbox]'));
+      return closeModal();
+    });
+  });
+
+  step('Экраны справочников', function () {
+    return WorkshopsView.render(stage).then(function () {
+      ok('таблица МК заполнена', stage.querySelectorAll('tbody tr').length >= 14);
+      var q = stage.querySelector('[data-q]');
+      q.value = 'керамик'; q.dispatchEvent(new Event('input'));
+      return wait(120);
+    }).then(function () {
+      eq('поиск по названию нашёл один МК', stage.querySelectorAll('tbody tr').length, 1);
+      return MastersView.render(stage);
+    }).then(function () {
+      ok('экран мастеров открылся', stage.innerHTML.indexOf('Мастера') !== -1);
+      return ClientsView.render(stage);
+    }).then(function () {
+      ok('клиент из теста записи виден', stage.innerHTML.indexOf('Сидорова Ольга') !== -1);
+      var q = stage.querySelector('[data-q]');
+      q.value = '9000000001'; q.dispatchEvent(new Event('input'));
+      return wait(120);
+    }).then(function () {
+      eq('поиск по телефону', stage.querySelectorAll('tbody tr').length, 1);
+      return DataView.render(stage);
+    }).then(function () {
+      ok('экран данных открылся', stage.innerHTML.indexOf('Резервная копия') !== -1);
+      ok('видно хранилище', stage.innerHTML.indexOf('localStorage') !== -1);
+    });
+  });
+
+  steps.reduce(function (p, s) {
+    return p.then(function () {
+      var h = document.createElement('div');
+      h.innerHTML = '<b style="display:block;margin-top:10px">' + s.name + '</b>';
+      out.appendChild(h);
+      return Promise.resolve().then(s.fn).catch(function (e) {
+        log(s.name + ' — ошибка', false, (e && e.stack) || e);
+      });
+    });
+  }, Promise.resolve()).then(function () {
+    var sum = document.getElementById('sum');
+    sum.textContent = 'Проверок пройдено: ' + passed + ', провалено: ' + failed;
+    sum.className = 'sum ' + (failed ? 'red' : 'green');
+    document.title = (failed ? 'FAIL ' : 'OK ') + passed + '/' + (passed + failed);
+    try { localStorage.removeItem('schedulemk.uitest'); } catch (e) {}
+  });
+})();
+</script>
+</body>
+</html>

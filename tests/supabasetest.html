@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Автотесты публикации — Расписание МК</title>
+<link rel="stylesheet" href="../app/css/style.css">
+<style>
+ .t{padding:4px 8px; border-left:4px solid #ccc; margin:3px 0; background:#fff}
+ .ok{border-color:#2e7d52}
+ .fail{border-color:#b3403a; background:#fbeeed}
+ .sum{margin:12px 0; font-weight:700; padding:8px; background:#fff; border-radius:8px}
+ .sum.green{color:#2e7d52} .sum.red{color:#b3403a}
+ #stage{position:absolute; left:-9999px; top:0; width:600px}
+</style>
+</head>
+<body>
+<div class="view">
+  <h1>Автотесты публикации (Supabase + вход)</h1>
+  <div class="small muted">Проверяется без настоящего проекта: вместо Supabase подставлен
+    двойник, который записывает все вызовы.</div>
+  <div class="sum" id="sum">выполняются…</div>
+  <div id="out"></div>
+</div>
+
+<div id="stage"><header class="topbar"></header><div id="view"></div></div>
+<div id="modal-root"></div>
+<div id="toast-root" class="toast-root"></div>
+
+<script src="../app/js/util.js"></script>
+<script src="../app/js/store-local.js"></script>
+<script src="../app/js/store-supabase.js"></script>
+<script src="../app/js/auth.js"></script>
+<script src="../app/js/ui.js"></script>
+<script>
+(function () {
+  var out = document.getElementById('out');
+  var passed = 0, failed = 0;
+
+  function log(name, ok, detail) {
+    var d = document.createElement('div');
+    d.className = 't ' + (ok ? 'ok' : 'fail');
+    d.innerHTML = (ok ? '✔ ' : '✘ ') + name + (detail ? '<pre>' + String(detail).replace(/</g, '&lt;') + '</pre>' : '');
+    out.appendChild(d);
+    if (ok) passed++; else failed++;
+  }
+  function ok(name, cond, detail) { log(name, !!cond, cond ? '' : (detail || '')); }
+  function eq(name, a, b) {
+    var same = JSON.stringify(a) === JSON.stringify(b);
+    log(name, same, same ? '' : 'получено ' + JSON.stringify(a) + ', ожидалось ' + JSON.stringify(b));
+  }
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms || 60); }); }
+
+  /* ================= Двойник Supabase ================= */
+
+  var calls = [], authState = { session: null };
+
+  var authMock = {
+    getSession: function () {
+      return Promise.resolve({ data: { session: authState.session }, error: null });
+    },
+    signInWithPassword: function (cred) {
+      calls.push({ m: 'signInWithPassword', args: [cred] });
+      if (cred.password !== 'верныйпароль') {
+        return Promise.resolve({ data: null, error: { message: 'Invalid login credentials' } });
+      }
+      authState.session = { user: { email: cred.email } };
+      return Promise.resolve({ data: { user: authState.session.user }, error: null });
+    },
+    signOut: function () {
+      calls.push({ m: 'signOut', args: [] });
+      authState.session = null;
+      return Promise.resolve({ error: null });
+    }
+  };
+
+  function node(table) {
+    var n = { table: table, ops: [] };
+    ['select', 'insert', 'update', 'delete', 'eq', 'in', 'is', 'neq', 'maybeSingle', 'single']
+      .forEach(function (m) {
+        n[m] = function () {
+          var args = Array.prototype.slice.call(arguments);
+          n.ops.push(m);
+          calls.push({ table: table, m: m, args: args });
+          return n;
+        };
+      });
+    n.then = function (res, rej) {
+      /* вставка возвращает то, что вставили, остальное — пустой список */
+      var ins = null;
+      calls.forEach(function (c) { if (c.table === table && c.m === 'insert') ins = c.args[0]; });
+      var data = n.ops.indexOf('insert') !== -1 ? ins : [];
+      return Promise.resolve({ data: data, error: null }).then(res, rej);
+    };
+    return n;
+  }
+
+  window.supabase = {
+    createClient: function (url, key, opts) {
+      calls.push({ m: 'createClient', args: [url, key, opts] });
+      return { from: function (t) { return node(t); }, auth: authMock };
+    }
+  };
+
+  function reset() {
+    calls = [];
+    SupabaseStore.reset();
+  }
+  function ofTable(t) { return calls.filter(function (c) { return c.table === t; }); }
+  function methods(t) { return ofTable(t).map(function (c) { return c.m; }).join('.'); }
+  function argsOf(t, m) {
+    var c = ofTable(t).filter(function (x) { return x.m === m; })[0];
+    return c ? c.args : null;
+  }
+
+  var tests = [];
+  function test(name, fn) { tests.push({ name: name, fn: fn }); }
+
+  /* ================= Выбор хранилища ================= */
+
+  test('Пустой config.js — работаем локально', function () {
+    window.SUPABASE_CONFIG = { url: '', anonKey: '' };
+    SupabaseStore.reset();
+    ok('Supabase не считается настроенным', SupabaseStore.isConfigured() === false);
+    window.SUPABASE_CONFIG = { url: 'https://demo.supabase.co', anonKey: 'anon-ключ' };
+    SupabaseStore.reset();
+    ok('заполненный config включает Supabase', SupabaseStore.isConfigured() === true);
+    return Promise.resolve();
+  });
+
+  test('Без библиотеки supabase-js приложение не падает, а остаётся локальным', function () {
+    var lib = window.supabase;
+    window.supabase = undefined;
+    SupabaseStore.reset();
+    ok('без библиотеки подключение не считается настроенным', SupabaseStore.isConfigured() === false);
+    var msg = '';
+    try { SupabaseStore.getClient(); } catch (e) { msg = e.message; }
+    ok('понятная ошибка при попытке обратиться', msg.indexOf('Supabase не настроен') === 0, msg);
+    window.supabase = lib;
+    SupabaseStore.reset();
+    return Promise.resolve();
+  });
+
+  test('Клиент создаётся с адресом и ключом из config.js', function () {
+    reset();
+    SupabaseStore.getClient();
+    var c = calls.filter(function (x) { return x.m === 'createClient'; })[0];
+    eq('адрес проекта', c.args[0], 'https://demo.supabase.co');
+    eq('anon-ключ', c.args[1], 'anon-ключ');
+    ok('сессия сохраняется между визитами', c.args[2] && c.args[2].auth.persistSession === true);
+    SupabaseStore.getClient();
+    eq('клиент создаётся один раз',
+      calls.filter(function (x) { return x.m === 'createClient'; }).length, 1);
+    return Promise.resolve();
+  });
+
+  /* ================= Перевод запросов в Supabase ================= */
+
+  test('Выборка с фильтром по равенству', function () {
+    reset();
+    return SupabaseStore.list('workshops', { archived: false }).then(function () {
+      eq('вызовы', methods('workshops'), 'select.eq');
+      eq('условие', argsOf('workshops', 'eq'), ['archived', false]);
+    });
+  });
+
+  test('Выборка по списку значений (неделя занятий)', function () {
+    reset();
+    return SupabaseStore.list('events', { date: ['2026-10-05', '2026-10-06'] }).then(function () {
+      eq('вызовы', methods('events'), 'select.in');
+      eq('условие', argsOf('events', 'in'), ['date', ['2026-10-05', '2026-10-06']]);
+    });
+  });
+
+  test('Пустое значение ищется как NULL', function () {
+    reset();
+    return SupabaseStore.list('events', { composite_id: null }).then(function () {
+      eq('вызовы', methods('events'), 'select.is');
+      eq('условие', argsOf('events', 'is'), ['composite_id', null]);
+    });
+  });
+
+  test('Добавление записи: id создаётся на стороне приложения', function () {
+    reset();
+    return SupabaseStore.insert('clients', { fio: 'Петрова Анна' }).then(function () {
+      eq('вызовы', methods('clients'), 'insert.select.single');
+      var row = argsOf('clients', 'insert')[0];
+      ok('id проставлен', /^[0-9a-f-]{36}$/i.test(row.id), row.id);
+      eq('поля сохранены', row.fio, 'Петрова Анна');
+    });
+  });
+
+  test('Правка и удаление', function () {
+    reset();
+    return SupabaseStore.update('events', 'e1', { date: '2026-10-07' })
+      .then(function () {
+        eq('правка', methods('events'), 'update.eq.select.maybeSingle');
+        eq('что меняем', argsOf('events', 'update'), [{ date: '2026-10-07' }]);
+        eq('у какой записи', argsOf('events', 'eq'), ['id', 'e1']);
+        reset();
+        return SupabaseStore.remove('bookings', 'b1');
+      })
+      .then(function () {
+        eq('удаление', methods('bookings'), 'delete.eq');
+        eq('у какой записи', argsOf('bookings', 'eq'), ['id', 'b1']);
+        reset();
+        return SupabaseStore.removeWhere('bookings', { event_id: 'e1' });
+      })
+      .then(function () {
+        eq('удаление по условию', methods('bookings'), 'delete.eq');
+        eq('условие', argsOf('bookings', 'eq'), ['event_id', 'e1']);
+      });
+  });
+
+  test('Пустая пачка записей не дёргает сервер', function () {
+    reset();
+    return SupabaseStore.insertMany('events', []).then(function (res) {
+      eq('запросов нет', calls.length, 0);
+      eq('вернулся пустой список', res, []);
+    });
+  });
+
+  /* ================= Перенос данных из песочницы ================= */
+
+  test('Загрузка выгрузки: порядок таблиц не ломает связи', function () {
+    reset();
+    var backup = {
+      masters: [{ id: 'm1', fio: 'Мастер' }],
+      workshops: [{ id: 'w1', name: 'МК', master_id: 'm1' }],
+      workshop_parts: [],
+      clients: [{ id: 'c1', fio: 'Клиент' }],
+      template_slots: [{ id: 't1', workshop_id: 'w1' }],
+      events: [{ id: 'e1', workshop_id: 'w1' }],
+      bookings: [{ id: 'b1', event_id: 'e1', client_id: 'c1' }],
+      settings: []
+    };
+    return SupabaseStore.restore(backup).then(function () {
+      var deletes = calls.filter(function (c) { return c.m === 'delete'; })
+        .map(function (c) { return c.table; });
+      var inserts = calls.filter(function (c) { return c.m === 'insert'; })
+        .map(function (c) { return c.table; });
+
+      eq('сначала чистим от зависимых к основным',
+        deletes.join(','),
+        'settings,bookings,events,template_slots,clients,workshop_parts,workshops,masters');
+      eq('затем заливаем от основных к зависимым',
+        inserts.join(','),
+        'masters,workshops,clients,template_slots,events,bookings');
+      ok('пустые таблицы не заливаются', inserts.indexOf('workshop_parts') === -1);
+    });
+  });
+
+  /* ================= Вход ================= */
+
+  test('Вход: неверный пароль — понятное сообщение', function () {
+    reset();
+    authState.session = null;
+    return Auth.signIn('masha@marmiha.ru', 'не тот').then(function () {
+      log('вход с неверным паролем должен отклоняться', false);
+    }, function (e) {
+      eq('текст ошибки по-русски', e.message, 'Неверный e-mail или пароль');
+    });
+  });
+
+  test('Вход: верный пароль', function () {
+    return Auth.signIn(' masha@marmiha.ru ', 'верныйпароль').then(function (user) {
+      eq('вошли под нужным адресом', user.email, 'masha@marmiha.ru');
+      var cred = calls.filter(function (c) { return c.m === 'signInWithPassword'; })[0].args[0];
+      eq('лишние пробелы в e-mail убираются', cred.email, 'masha@marmiha.ru');
+      return Auth.session();
+    }).then(function (user) {
+      ok('сессия найдена при следующем открытии', !!user && user.email === 'masha@marmiha.ru');
+    });
+  });
+
+  test('Перевод сообщений сервера', function () {
+    eq('неподтверждённый e-mail',
+      Auth.human('Email not confirmed').indexOf('E-mail не подтверждён'), 0);
+    eq('нет сети',
+      Auth.human('Failed to fetch').indexOf('Нет связи с сервером'), 0);
+    eq('частые попытки',
+      Auth.human('Request rate limit reached').indexOf('Слишком много попыток'), 0);
+    return Promise.resolve();
+  });
+
+  test('Сбой связи не ломает запуск — просто нет сессии', function () {
+    var orig = authMock.getSession;
+    authMock.getSession = function () {
+      return Promise.resolve({ data: null, error: { message: 'Failed to fetch' } });
+    };
+    return Auth.session().then(function (user) {
+      eq('сессии нет, но ошибки наружу нет', user, null);
+      authMock.getSession = orig;
+    });
+  });
+
+  test('Экран входа: форма, ошибка, успешный вход', function () {
+    var host = document.getElementById('view');
+    authState.session = null;
+    var done = false;
+    var p = Auth.showLogin(host).then(function () { done = true; });
+
+    ok('есть поле e-mail', !!host.querySelector('[name=email]'));
+    ok('есть поле пароля', !!host.querySelector('[name=password]'));
+    ok('есть кнопка входа', !!host.querySelector('[data-enter]'));
+    ok('пароль скрыт точками', host.querySelector('[name=password]').type === 'password');
+
+    host.querySelector('[name=email]').value = 'masha@marmiha.ru';
+    host.querySelector('[name=password]').value = 'ошибка';
+    host.querySelector('[data-enter]').click();
+
+    return wait(150).then(function () {
+      var err = host.querySelector('[data-err]');
+      ok('ошибка показана на экране', !err.hidden && err.textContent === 'Неверный e-mail или пароль', err.textContent);
+      ok('в приложение не пустило', done === false);
+      ok('кнопка снова доступна', host.querySelector('[data-enter]').disabled === false);
+
+      host.querySelector('[name=password]').value = 'верныйпароль';
+      host.querySelector('[data-enter]').click();
+      return p;
+    }).then(function () {
+      ok('после верного пароля вход выполнен', done === true);
+    });
+  });
+
+  test('Кнопка выхода в шапке', function () {
+    var bar = document.querySelector('#stage .topbar');
+    bar.innerHTML = '';
+    Auth.mountBar(bar, function () { bar.setAttribute('data-reloaded', '1'); });
+    ok('виден адрес вошедшего', bar.textContent.indexOf('masha@marmiha.ru') !== -1, bar.textContent);
+    var btn = bar.querySelector('[data-out]');
+    ok('есть кнопка «Выйти»', !!btn);
+    btn.click();
+    return wait(120).then(function () {
+      var modal = document.querySelector('#modal-root .modal-back');
+      ok('спрашивает подтверждение', !!modal && modal.textContent.indexOf('Выйти из аккаунта') !== -1);
+      var confirmBtn = Array.prototype.filter.call(modal.querySelectorAll('.modal-foot button'), function (b) {
+        return b.textContent.trim() === 'Выйти';
+      })[0];
+      confirmBtn.click();
+      return wait(200);
+    }).then(function () {
+      ok('сессия закрыта', calls.filter(function (c) { return c.m === 'signOut'; }).length === 1);
+      ok('страница перезагружается', bar.getAttribute('data-reloaded') === '1');
+      ok('пользователя больше нет', Auth.user() === null);
+    });
+  });
+
+  /* ================= Запуск ================= */
+
+  tests.reduce(function (p, t) {
+    return p.then(function () {
+      var h = document.createElement('div');
+      h.innerHTML = '<b style="display:block;margin-top:10px">' + t.name + '</b>';
+      out.appendChild(h);
+      return Promise.resolve().then(t.fn).catch(function (e) {
+        log(t.name + ' — ошибка', false, (e && e.stack) || e);
+      });
+    });
+  }, Promise.resolve()).then(function () {
+    var sum = document.getElementById('sum');
+    sum.textContent = 'Проверок пройдено: ' + passed + ', провалено: ' + failed;
+    sum.className = 'sum ' + (failed ? 'red' : 'green');
+    document.title = (failed ? 'FAIL ' : 'OK ') + passed + '/' + (passed + failed);
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,436 @@
+/*
+ * Вывод недели наружу: печать/PDF и текст поста для Telegram.
+ * week — структура из DB.loadWeek().
+ */
+var ExportWeek = (function () {
+
+  /*
+   * Подпись студии — одна на пост и на печатную форму.
+   * Правится прямо в окне выгрузки и запоминается (таблица settings, ключ 'signature').
+   */
+  var DEFAULT_SIGNATURE =
+    '📍 ТЦ «Градъ», ул. Солнечная, 3А стр. 1, цокольный этаж, павильон 30\n' +
+    '📝 Запись: +7 925 042 777 2 · marmiha.ru';
+
+  function loadSignature() {
+    return DB.settings.get('signature', DEFAULT_SIGNATURE);
+  }
+
+  function saveSignature(text) {
+    return DB.settings.set('signature', text);
+  }
+
+  /*
+   * Логотип печатной формы: по умолчанию фирменный файл из app/img,
+   * но его можно заменить своим прямо в окне печати — тогда он хранится
+   * в настройках (data-URI) и переедет вместе с данными в Supabase.
+   */
+  /* logo-kit.jpg — знак с подписью «Купи или Твори»; app/img/logo.svg — вариант из логобука */
+  var DEFAULT_LOGO = window.SCHEDULEMK_LOGO || 'app/img/logo-kit.jpg';
+  var MAX_LOGO_BYTES = 400 * 1024;
+
+  function loadLogo() {
+    return DB.settings.get('logo', '').then(function (v) { return v || DEFAULT_LOGO; });
+  }
+
+  function saveLogo(dataUrl) {
+    return DB.settings.set('logo', dataUrl || '');
+  }
+
+  /* Читает выбранный файл картинки в data-URI */
+  function readLogoFile(file) {
+    return new Promise(function (resolve, reject) {
+      if (!file) return resolve(null);
+      if (!/^image\//.test(file.type)) return reject(new Error('Нужен файл картинки: PNG, SVG или JPG'));
+      if (file.size > MAX_LOGO_BYTES) {
+        return reject(new Error('Файл больше 400 КБ — возьмите вариант полегче (SVG или PNG поменьше)'));
+      }
+      var r = new FileReader();
+      r.onload = function () { resolve(r.result); };
+      r.onerror = function () { reject(new Error('Не удалось прочитать файл')); };
+      r.readAsDataURL(file);
+    });
+  }
+
+  /* ======================= Лист A4 и подгонка под одну страницу ======================= */
+
+  var MM = 96 / 25.4;              // мм в пикселях при стандартных 96 dpi
+  var PAGE_W_MM = 190;             // 210 мм минус поля 10 мм с каждой стороны
+  var PAGE_H_MM = 277;             // 297 мм минус поля
+  var SAFETY = 0.97;               // запас на различия браузеров и драйверов принтера
+  var BASE_PT = { m: 12, l: 14, xl: 16 };   // должно совпадать с .p-root / .sz-l / .sz-xl в style.css
+  var MIN_PT = 7.5;
+
+  function usableHeightPx() { return PAGE_H_MM * MM * SAFETY; }
+
+  /* Высота вёрстки при печатной ширине листа: меряем скрытым блоком в 190 мм */
+  function measureHeight(html) {
+    var box = document.createElement('div');
+    box.className = 'p-measure';
+    box.innerHTML = html;
+    document.body.appendChild(box);
+    var el = box.querySelector('.p-root');
+    var h = el ? el.getBoundingClientRect().height : 0;
+    box.remove();
+    return h;
+  }
+
+  /*
+   * Подбирает кегль так, чтобы расписание поместилось на один лист.
+   * Возвращает { html, fontPt, basePt, height, fits, shrunk }.
+   */
+  function fitToPage(week, opts) {
+    var basePt = BASE_PT[opts.size] || BASE_PT.l;
+    var limit = usableHeightPx();
+
+    function build(pt) { return printHtml(week, Object.assign({}, opts, { fontPt: pt })); }
+
+    /* Выбранный размер и так помещается — ничего не трогаем */
+    var html = printHtml(week, Object.assign({}, opts, { fontPt: null }));
+    var h = measureHeight(html);
+    if (h <= limit) {
+      return { html: html, fontPt: basePt, basePt: basePt, height: h, fits: true, shrunk: false };
+    }
+
+    /*
+     * Высота меняется с кеглем не строго пропорционально (переносы строк «прыгают»),
+     * поэтому ищем максимальный подходящий кегль делением отрезка, а не одной формулой.
+     */
+    var lo = MIN_PT, hi = basePt;
+    var best = build(lo), bestPt = lo, bestH = measureHeight(best);
+    if (bestH > limit) {
+      return { html: best, fontPt: lo, basePt: basePt, height: bestH, fits: false, shrunk: true };
+    }
+    for (var i = 0; i < 8 && hi - lo > 0.1; i++) {
+      var mid = (lo + hi) / 2;
+      var candidate = build(mid);
+      var ch = measureHeight(candidate);
+      if (ch <= limit) { lo = mid; best = candidate; bestPt = mid; bestH = ch; }
+      else { hi = mid; }
+    }
+    return {
+      html: best, fontPt: bestPt, basePt: basePt, height: bestH,
+      fits: true, shrunk: bestPt < basePt - 0.05
+    };
+  }
+
+  /* ======================= Печать / PDF ======================= */
+
+  /*
+   * Название МК для листа. Ссылка остаётся тегом <a>, поэтому в PDF («Сохранить как PDF»)
+   * она кликается, но оформления ссылки нет (.p-link) — на бумаге это обычный текст.
+   */
+  function pName(w, opts, fallback) {
+    if (!w) return U.esc(fallback || '—');
+    var name = U.esc(w.name);
+    if (!w.url || opts.links === false) return name;
+    return '<a class="p-link" href="' + U.esc(U.href(w.url)) + '">' + name + '</a>';
+  }
+
+  function printHtml(week, opts) {
+    opts = opts || {};
+    var rows = week.days.map(function (d) {
+      var events = d.events.filter(function (it) { return it.ev.status !== 'cancelled'; });
+      var cells = events.length
+        ? events.map(function (it) {
+          var w = it.workshop;
+          var seats = '';
+          if (!it.isComposite && it.capacity !== null && opts.seats !== false) {
+            seats = ' <span class="p-seats">(свободно ' + it.free + ' из ' + it.capacity + ')</span>';
+          }
+          var extra = [];
+          if (it.isComposite && it.parts.length) {
+            extra.push(it.parts.map(function (p) { return pName(p, opts); }).join(' · '));
+          }
+          if (opts.price !== false && w && w.price) extra.push(U.esc(U.money(w.price)));
+          if (opts.master && it.master) extra.push(U.esc(it.master.fio));
+          return '<div class="p-slot"><span class="p-time">' +
+            U.esc(U.timeRange(it.ev.time_start, it.ev.time_end)) + '</span>' +
+            '<span class="p-body"><span class="p-name">' + pName(w, opts, '—') + '</span>' + seats +
+            (extra.length ? '<span class="p-extra">' + extra.join(' · ') + '</span>' : '') +
+            '</span></div>';
+        }).join('')
+        : '<div class="p-slot p-off">выходной</div>';
+      return '<tr><th>' + U.wdFull(d.weekday) + '<div class="p-date">' + U.fmtDayMonth(d.date) + '</div></th>' +
+        '<td>' + cells + '</td></tr>';
+    }).join('');
+
+    var logo = opts.logo !== false && opts.logoSrc
+      ? '<img class="p-logo" src="' + U.esc(opts.logoSrc) + '" alt="">' : '';
+
+    return '<div class="p-root ' + (opts.size === 'xl' ? 'sz-xl' : (opts.size === 'm' ? '' : 'sz-l')) + '"' +
+      (opts.fontPt ? ' style="font-size:' + (Math.round(opts.fontPt * 10) / 10) + 'pt"' : '') + '>' +
+      '<div class="p-head">' + logo +
+      '<div class="p-titles"><h2>Расписание мастер-классов</h2>' +
+      '<div class="p-week">' + U.weekTitle(week.monday) + '</div></div></div>' +
+      '<table class="p-table">' + rows + '</table>' +
+      (opts.footer ? '<div class="p-foot">' +
+        U.esc(String(opts.footer).trim()).replace(/\n/g, '<br>') + '</div>' : '') +
+      '</div>';
+  }
+
+  function print(week) {
+    if (!week) return;
+    Promise.all([loadSignature(), loadLogo()]).then(function (r) {
+      var signature = r[0], logoSrc = r[1];
+      UI.modal({
+        title: 'Печать расписания / сохранение в PDF',
+        wide: true,
+        body:
+          '<div class="row small">' +
+          '<label class="row"><input type="checkbox" name="seats" checked> свободные места</label>' +
+          '<label class="row"><input type="checkbox" name="price" checked> стоимость</label>' +
+          '<label class="row"><input type="checkbox" name="master"> мастер</label>' +
+          '<label class="row"><input type="checkbox" name="logo" checked> логотип</label>' +
+          '<label class="row">размер шрифта <select name="size">' +
+          '<option value="m">обычный</option>' +
+          '<option value="l" selected>крупный</option>' +
+          '<option value="xl">очень крупный</option></select></label>' +
+          '<label class="row"><input type="checkbox" name="fit" checked> уместить на один лист</label>' +
+          '<button type="button" data-logo-pick>Заменить логотип…</button>' +
+          '<button type="button" data-logo-reset hidden>Вернуть стандартный</button>' +
+          '<input type="file" accept="image/*" data-logo-file hidden>' +
+          '</div>' +
+          UI.textarea('Подпись внизу листа', 'footer', signature, 'Адрес, телефон, сайт') +
+          '<div class="small muted">Подпись сохраняется и подставляется в пост для Telegram. ' +
+          'В окне печати выберите принтер «Сохранить как PDF», поля — «по умолчанию», ' +
+          'колонтитулы выключите: тогда лист выйдет ровно таким, как в предпросмотре.</div>' +
+          '<div class="print-preview" data-preview></div>' +
+          '<div class="p-fit" data-fit></div>',
+        onMount: function (root, api) {
+          function opts() {
+            var o = UI.readForm(root);
+            o.logoSrc = logoSrc;
+            return o;
+          }
+
+          /* Предпросмотр — настоящий лист A4, уменьшенный по ширине окна */
+          function draw() {
+            var o = opts();
+            var res = o.fit ? fitToPage(week, o) : (function () {
+              var html = printHtml(week, o);
+              return { html: html, height: measureHeight(html), fits: false, shrunk: false, fontPt: 0 };
+            })();
+            if (!o.fit) res.fits = res.height <= usableHeightPx();
+
+            var box = U.$('[data-preview]', root);
+            var pageW = PAGE_W_MM * MM, pageH = PAGE_H_MM * MM;
+            var scale = Math.min(1, (box.clientWidth - 2) / pageW);
+            var pages = Math.max(1, Math.ceil(res.height / usableHeightPx()));
+
+            box.innerHTML = '<div class="p-sheet" style="width:' + Math.round(pageW * scale) + 'px;' +
+              'height:' + Math.round(pageH * scale * pages) + 'px">' +
+              '<div class="p-sheet-inner" style="transform:scale(' + scale.toFixed(3) + ')">' +
+              res.html + '</div></div>';
+
+            var fitBox = U.$('[data-fit]', root);
+            if (res.fits) {
+              fitBox.className = 'p-fit ok';
+              fitBox.textContent = res.shrunk
+                ? 'Помещается на один лист A4 (шрифт уменьшен до ' +
+                  (Math.round(res.fontPt * 10) / 10) + ' pt, чтобы всё влезло)'
+                : 'Помещается на один лист A4';
+            } else {
+              fitBox.className = 'p-fit over';
+              fitBox.textContent = 'Не помещается на один лист: выйдет ' + pages + ' ' +
+                U.plural(pages, 'лист', 'листа', 'листов') +
+                '. Включите «уместить на один лист» или выберите размер поменьше.';
+            }
+
+            U.$('[data-logo-reset]', root).hidden = logoSrc === DEFAULT_LOGO;
+            api.printHtml = res.html;
+          }
+          api.opts = opts;
+
+          U.$$('input, textarea, select', root).forEach(function (i) {
+            i.addEventListener('input', draw);
+            i.addEventListener('change', draw);
+          });
+          root.querySelector('[name=footer]').addEventListener('change', function (e) {
+            saveSignature(e.target.value);
+          });
+
+          var fileInput = U.$('[data-logo-file]', root);
+          U.$('[data-logo-pick]', root).addEventListener('click', function () { fileInput.click(); });
+          fileInput.addEventListener('change', function () {
+            var f = fileInput.files[0];
+            fileInput.value = '';
+            readLogoFile(f).then(function (dataUrl) {
+              if (!dataUrl) return;
+              logoSrc = dataUrl;
+              return saveLogo(dataUrl).then(function () {
+                api.error('');
+                draw();
+                UI.toast('Логотип заменён');
+              });
+            }).catch(function (e) { api.error(e.message); });
+          });
+          U.$('[data-logo-reset]', root).addEventListener('click', function () {
+            logoSrc = DEFAULT_LOGO;
+            saveLogo('').then(function () { draw(); UI.toast('Логотип возвращён к стандартному'); });
+          });
+
+          draw();
+        },
+        buttons: [
+          { text: 'Закрыть' },
+          {
+            text: 'Печать / PDF', cls: 'primary',
+            act: function (api) {
+              saveSignature(api.opts().footer);
+              doPrint(api.printHtml);   // печатаем ровно то, что в предпросмотре
+              return false;             // окно оставляем открытым
+            }
+          }
+        ]
+      });
+    });
+  }
+
+  /* Печатаем прямо из этой страницы: скрываем интерфейс, показываем область печати. */
+  function doPrint(html) {
+    var area = document.getElementById('print-area');
+    if (!area) {
+      area = document.createElement('div');
+      area.id = 'print-area';
+      document.body.appendChild(area);
+    }
+    area.innerHTML = html;
+    document.body.classList.add('printing');
+    var done = function () {
+      document.body.classList.remove('printing');
+      window.removeEventListener('afterprint', done);
+    };
+    window.addEventListener('afterprint', done);
+    setTimeout(function () {
+      window.print();
+      setTimeout(done, 1500);   // подстраховка для браузеров без afterprint
+    }, 50);
+  }
+
+  /* ======================= Пост для Telegram ======================= */
+
+  var EMOJI = ['🌿', '🌸', '🎨', '🧶', '✨', '🍂', '☕'];
+
+  function telegramText(week, opts) {
+    opts = opts || {};
+    var out = [];
+    out.push('🗓 РАСПИСАНИЕ НА НЕДЕЛЮ');
+    out.push('📅 ' + U.weekTitle(week.monday));
+    out.push('');
+
+    week.days.forEach(function (d, i) {
+      var events = d.events.filter(function (it) { return it.ev.status !== 'cancelled'; });
+      if (!events.length) {
+        if (opts.showOff !== false) {
+          out.push(EMOJI[i % EMOJI.length] + ' ' + U.wdFull(d.weekday).toUpperCase() + ', ' + U.fmtDayMonth(d.date));
+          out.push('— выходной —');
+          out.push('');
+        }
+        return;
+      }
+      out.push(EMOJI[i % EMOJI.length] + ' ' + U.wdFull(d.weekday).toUpperCase() + ', ' + U.fmtDayMonth(d.date));
+      events.forEach(function (it) {
+        var w = it.workshop;
+        var line = '🕐 ' + U.timeRange(it.ev.time_start, it.ev.time_end) + ' — ' + (w ? w.name : '—');
+        if (opts.price !== false && w && w.price) line += ' · ' + U.money(w.price);
+        out.push(line);
+
+        if (it.isComposite && it.parts.length) {
+          it.parts.forEach(function (p) { out.push('      ▫️ ' + p.name); });
+        }
+        if (opts.seats !== false && !it.isComposite && it.capacity !== null) {
+          out.push(it.free > 0
+            ? '      ✅ свободно ' + it.free + ' ' + U.plural(it.free, 'место', 'места', 'мест')
+            : '      ⛔️ мест нет');
+        }
+        if (opts.links && w && w.url) out.push('      🔗 ' + w.url);
+      });
+      out.push('');
+    });
+
+    if (opts.footer && String(opts.footer).trim()) {
+      out.push(String(opts.footer).trim());
+    }
+    return out.join('\n');
+  }
+
+  function telegram(week) {
+    if (!week) return;
+    loadSignature().then(function (signature) {
+      UI.modal({
+        title: 'Пост для Telegram',
+        wide: true,
+        body:
+          '<div class="row small">' +
+          '<label class="row"><input type="checkbox" name="seats" checked> свободные места</label>' +
+          '<label class="row"><input type="checkbox" name="price" checked> стоимость</label>' +
+          '<label class="row"><input type="checkbox" name="links"> ссылки на МК</label>' +
+          '<label class="row"><input type="checkbox" name="showOff" checked> выходные дни</label>' +
+          '</div>' +
+          UI.textarea('Подпись в конце (сохраняется)', 'footer', signature, 'Адрес, телефон, сайт') +
+          '<textarea data-text style="min-height:340px; font-family:Consolas,monospace; font-size:13px"></textarea>',
+        onMount: function (root) {
+          function draw() {
+            var o = UI.readForm(root);
+            U.$('[data-text]', root).value = telegramText(week, o);
+          }
+          U.$$('input, [name=footer]', root).forEach(function (i) { i.addEventListener('input', draw); });
+          root.querySelector('[name=footer]').addEventListener('change', function (e) {
+            saveSignature(e.target.value);
+          });
+          draw();
+        },
+        buttons: [
+          { text: 'Закрыть' },
+          {
+            text: 'Скачать .txt',
+            act: function (api, root) {
+              var name = 'raspisanie-' + week.monday + '.txt';
+              saveSignature(UI.readForm(root).footer);
+              download(name, U.$('[data-text]', root).value);
+              return false;
+            }
+          },
+          {
+            text: 'Копировать', cls: 'primary',
+            act: function (api, root) {
+              var ta = U.$('[data-text]', root);
+              saveSignature(UI.readForm(root).footer);
+              ta.select();
+              var ok = false;
+              try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+              if (!ok && navigator.clipboard) {
+                return navigator.clipboard.writeText(ta.value).then(function () {
+                  UI.toast('Текст скопирован');
+                  return false;
+                });
+              }
+              UI.toast(ok ? 'Текст скопирован' : 'Скопируйте текст вручную (Ctrl+C)', !ok);
+              return false;
+            }
+          }
+        ]
+      });
+    });
+  }
+
+  function download(filename, text) {
+    var blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  }
+
+  return {
+    print: print, telegram: telegram, telegramText: telegramText, printHtml: printHtml,
+    download: download, defaultSignature: DEFAULT_SIGNATURE, defaultLogo: DEFAULT_LOGO,
+    loadSignature: loadSignature, saveSignature: saveSignature,
+    loadLogo: loadLogo, saveLogo: saveLogo,
+    fitToPage: fitToPage, measureHeight: measureHeight, usableHeightPx: usableHeightPx,
+    baseFontPt: BASE_PT
+  };
+})();
