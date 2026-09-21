@@ -434,8 +434,23 @@
   });
 
   step('Окно печати: выбор формата и QR', function () {
-    btnByText(stage.querySelector('.week-bar'), 'Печать / PDF').click();
-    return wait(400).then(function () {
+    /* два соседних занятия пятницы со ссылками — чтобы измерить зазор между QR в одной колонке */
+    return DB.workshops.all().then(function (ws) {
+      function w(n) { return ws.filter(function (x) { return x.name === n; })[0]; }
+      var free = w('Свободная мастерская'), beads = w('МК по бисеру');
+      return DB.workshops.save({ id: free.id, name: free.name, seats: free.seats, url: 'https://marmiha.ru/masterskaya' })
+        .then(function () {
+          return DB.workshops.save({
+            id: beads.id, name: beads.name, seats: beads.seats,
+            master_id: beads.master_id, url: 'https://marmiha.ru/biser'
+          });
+        });
+    }).then(function () {
+      return ScheduleView.reload();
+    }).then(function () {
+      btnByText(stage.querySelector('.week-bar'), 'Печать / PDF').click();
+      return wait(400);
+    }).then(function () {
       ok('есть выбор формата', !!mq('[name=layout]'));
       ok('есть галочка QR', !!mq('[name=qr]'));
       eq('по умолчанию книжный на один лист', mq('[name=layout]').value, 'portrait1');
@@ -456,6 +471,39 @@
       ok('первый лист — начало недели', roots[0].textContent.indexOf('Понедельник') !== -1);
       ok('второй лист — конец недели', roots[1].textContent.indexOf('Воскресенье') !== -1);
       ok('второй лист печатается с новой страницы', roots[1].className.indexOf('p-next') !== -1);
+
+      /* листы читаются как одно полотно */
+      ok('шапка только на первом листе',
+        !!roots[0].querySelector('.p-head') && !roots[1].querySelector('.p-head'));
+      ok('подпись только на втором листе',
+        !roots[0].querySelector('.p-foot') && !!roots[1].querySelector('.p-foot'));
+      ok('дни разложены по колонкам', roots[0].querySelectorAll('.p-cols .p-table').length === 3);
+      ok('день подписан заголовком колонки', !!roots[0].querySelector('.p-dayhead'));
+
+      /* QR крупные и разнесённые: меряем в предпросмотре и пересчитываем в миллиметры листа */
+      var PX_MM = 96 / 25.4;
+      var sheetScale = sheets[0].getBoundingClientRect().width / (ExportWeek.layouts.landscape2.w * PX_MM);
+      function mm(px) { return px / sheetScale / PX_MM; }
+
+      var allQr = Array.prototype.map.call(mq('[data-preview]').querySelectorAll('svg.qr'), function (q) {
+        return q.getBoundingClientRect();
+      });
+      ok('QR есть на листах', allQr.length >= 3, 'найдено ' + allQr.length);
+      var qrMm = allQr.length ? mm(allQr[0].width) : 0;
+      ok('QR крупный (не меньше 20 мм на бумаге)', qrMm >= 20, 'получилось ' + qrMm.toFixed(0) + ' мм');
+
+      /* соседние коды в одной колонке: пятница 13:00 и 15:30 */
+      var minGap = null;
+      allQr.forEach(function (a) {
+        allQr.forEach(function (b) {
+          if (a === b || Math.abs(a.left - b.left) > 2 || b.top <= a.bottom) return;
+          var g = mm(b.top - a.bottom);
+          if (minGap === null || g < minGap) minGap = g;
+        });
+      });
+      ok('нашлись два кода друг под другом', minGap !== null);
+      ok('между соседними QR не меньше 7 мм', minGap !== null && minGap >= 7,
+        'зазор ' + (minGap === null ? '—' : minGap.toFixed(1)) + ' мм');
 
       ok('сообщение про два альбомных листа',
         mq('[data-fit]').textContent.indexOf('2 листа A4, альбомных') !== -1,

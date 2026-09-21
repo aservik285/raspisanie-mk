@@ -1,4 +1,4 @@
-/*
+﻿/*
  * Вывод недели наружу: печать/PDF и текст поста для Telegram.
  * week — структура из DB.loadWeek().
  */
@@ -72,7 +72,7 @@ var ExportWeek = (function () {
     landscape2: {
       page: 'A4 landscape', w: 277, h: 190,
       groups: [[0, 1, 2, 3], [4, 5, 6]],
-      columns: 2,                    // альбомный лист низкий, зато широкий — дни в две колонки
+      columns: 3,                    // альбомный лист низкий, зато широкий — дни раскладываем в три колонки
       title: 'два листа, альбомная'
     }
   };
@@ -173,6 +173,36 @@ var ExportWeek = (function () {
     }
   }
 
+  /*
+   * Раскладывает элементы по колонкам, выравнивая суммарный «вес» (число занятий).
+   * Дни не разрываются: каждый целиком попадает в одну колонку.
+   */
+  function splitColumns(items, weights, cols) {
+    var total = weights.reduce(function (s, w) { return s + w; }, 0);
+    var target = total / cols;
+    var out = [], acc = 0, c = 0;
+    for (var k = 0; k < cols; k++) out.push([]);
+
+    for (var i = 0; i < items.length; i++) {
+      var itemsLeft = items.length - i;             // включая текущий
+      var colsAfter = cols - c - 1;                 // сколько колонок ещё пустует
+      /*
+       * Переходим в следующую колонку, когда текущая набрала свою долю
+       * (элемент кладём туда, где он меньше портит баланс), но только если
+       * оставшихся дней хватит, чтобы ни одна колонка не осталась пустой.
+       */
+      var better = acc > 0 && acc + weights[i] / 2 >= target;
+      var enough = itemsLeft > colsAfter - 1;
+      if (colsAfter > 0 && (better || itemsLeft <= colsAfter) && enough) {
+        c++;
+        acc = 0;
+      }
+      out[c].push(items[i]);
+      acc += weights[i];
+    }
+    return out.filter(function (part) { return part.length; });
+  }
+
   function printHtml(week, opts) {
     opts = opts || {};
     var L = layoutOf(opts);
@@ -184,6 +214,8 @@ var ExportWeek = (function () {
   function pageHtml(week, opts, dayIndexes, pageNo, L) {
     var days = dayIndexes.map(function (i) { return week.days[i]; })
       .filter(function (d) { return !!d; });
+
+    var cols = Math.min(L.columns || 1, days.length);
 
     var dayRows = days.map(function (d) {
       var events = d.events.filter(function (it) { return it.ev.status !== 'cancelled'; });
@@ -207,19 +239,35 @@ var ExportWeek = (function () {
             '</span>' + pQr(w, opts) + '</div>';
         }).join('')
         : '<div class="p-slot p-off">выходной</div>';
+      /*
+       * В несколько колонок день пишем строкой-заголовком над занятиями:
+       * отдельный столбец с названием дня съедал бы ширину в каждой колонке.
+       */
+      if (cols > 1) {
+        return '<tr class="p-dayhead"><th>' + U.wdFull(d.weekday) +
+          '<span class="p-date"> · ' + U.fmtDayMonth(d.date) + '</span></th></tr>' +
+          '<tr><td>' + cells + '</td></tr>';
+      }
       return '<tr><th>' + U.wdFull(d.weekday) + '<div class="p-date">' + U.fmtDayMonth(d.date) + '</div></th>' +
         '<td>' + cells + '</td></tr>';
     });
 
-    /* На альбомном листе дни идут в две колонки — иначе ширина простаивает,
-       а высоты не хватает и шрифт приходится мельчить. */
+    /*
+     * На альбомном листе дни раскладываются по колонкам: лист низкий, но широкий,
+     * а высоту диктует самая загруженная колонка. Поэтому делим не поровну по дням,
+     * а так, чтобы занятий в колонках было примерно поровну — тогда шрифт и QR
+     * получаются крупнее.
+     */
     var table;
-    if (L.columns === 2 && dayRows.length > 1) {
-      var half = Math.ceil(dayRows.length / 2);
-      table = '<div class="p-cols">' +
-        '<table class="p-table">' + dayRows.slice(0, half).join('') + '</table>' +
-        '<table class="p-table">' + dayRows.slice(half).join('') + '</table>' +
-        '</div>';
+    if (cols > 1) {
+      var weights = days.map(function (d) {
+        return Math.max(1, d.events.filter(function (it) {
+          return it.ev.status !== 'cancelled';
+        }).length);
+      });
+      table = '<div class="p-cols">' + splitColumns(dayRows, weights, cols).map(function (part) {
+        return '<table class="p-table">' + part.join('') + '</table>';
+      }).join('') + '</div>';
     } else {
       table = '<table class="p-table">' + dayRows.join('') + '</table>';
     }
@@ -227,23 +275,25 @@ var ExportWeek = (function () {
     var logo = opts.logo !== false && opts.logoSrc
       ? '<img class="p-logo" src="' + U.esc(opts.logoSrc) + '" alt="">' : '';
 
-    /* На втором и следующих листах повторяем шапку и добавляем, какие это дни */
-    var span = days.length && L.groups.length > 1
-      ? U.wdShort(days[0].weekday) + '–' + U.wdShort(days[days.length - 1].weekday)
+    /*
+     * Многостраничный вариант читается как одно полотно: шапка печатается только
+     * на первом листе, подпись — только на последнем. Второй лист — продолжение,
+     * поэтому ни заголовка, ни нумерации на нём нет.
+     */
+    var last = L.groups.length - 1;
+    var head = pageNo === 0
+      ? '<div class="p-head">' + logo +
+        '<div class="p-titles"><h2>Расписание мастер-классов</h2>' +
+        '<div class="p-week">' + U.weekTitle(week.monday) + '</div></div></div>'
+      : '';
+    var foot = (pageNo === last && opts.footer)
+      ? '<div class="p-foot">' + U.esc(String(opts.footer).trim()).replace(/\n/g, '<br>') + '</div>'
       : '';
 
     return '<div class="p-root ' + (opts.size === 'xl' ? 'sz-xl' : (opts.size === 'm' ? '' : 'sz-l')) +
       (L.page.indexOf('landscape') !== -1 ? ' land' : '') + (pageNo > 0 ? ' p-next' : '') + '"' +
       (opts.fontPt ? ' style="font-size:' + (Math.round(opts.fontPt * 10) / 10) + 'pt"' : '') + '>' +
-      '<div class="p-head">' + logo +
-      '<div class="p-titles"><h2>Расписание мастер-классов</h2>' +
-      '<div class="p-week">' + U.weekTitle(week.monday) +
-      (span ? ' · ' + span + ' · лист ' + (pageNo + 1) + ' из ' + L.groups.length : '') +
-      '</div></div></div>' +
-      table +
-      (opts.footer ? '<div class="p-foot">' +
-        U.esc(String(opts.footer).trim()).replace(/\n/g, '<br>') + '</div>' : '') +
-      '</div>';
+      head + table + foot + '</div>';
   }
 
   function print(week) {
@@ -544,3 +594,6 @@ var ExportWeek = (function () {
     baseFontPt: BASE_PT
   };
 })();
+
+
+
