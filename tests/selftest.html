@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
@@ -25,6 +25,7 @@
 <script src="../app/js/store-local.js"></script>
 <script src="../app/js/db.js"></script>
 <script src="../app/js/seed.js"></script>
+<script src="../app/js/qr.js"></script>
 <script src="../app/js/export-week.js"></script>
 <script>
 /* Тесты работают на отдельном ключе localStorage и не трогают рабочие данные. */
@@ -48,9 +49,11 @@
   }
 
   function has(name, text, needle) {
-    var ok = String(text).indexOf(needle) !== -1;
-    log(name, ok, ok ? '' : 'в тексте нет: ' + needle);
+    var found = String(text).indexOf(needle) !== -1;
+    log(name, found, found ? '' : 'в тексте нет: ' + needle);
   }
+
+  function ok(name, cond, detail) { log(name, !!cond, cond ? '' : (detail || '')); }
 
   /* Ожидаем, что промис завершится ошибкой с подстрокой needle */
   function fails(name, promise, needle) {
@@ -362,6 +365,68 @@
     });
   });
 
+  test('Альбомный вариант: два листа, Пн–Чт и Пт–Вс', function () {
+    return DB.loadWeek(MON).then(function (week) {
+      var html = ExportWeek.printHtml(week, { layout: 'landscape2', seats: true, footer: 'Подпись' });
+      var pages = html.split('<div class="p-root').length - 1;
+      eq('листов', pages, 2);
+
+      var parts = html.split('<div class="p-root');
+      var first = parts[1], second = parts[2];
+
+      ok('первый лист альбомный', first.indexOf(' land') === 0 || first.indexOf('land') !== -1);
+      ok('второй лист начинается с новой страницы', second.indexOf('p-next') !== -1);
+
+      has('на первом листе понедельник', first, 'Понедельник');
+      has('на первом листе четверг', first, 'Четверг');
+      log('пятницы на первом листе нет', first.indexOf('Пятница') === -1);
+
+      has('на втором листе пятница', second, 'Пятница');
+      has('на втором листе воскресенье', second, 'Воскресенье');
+      log('понедельника на втором листе нет', second.indexOf('Понедельник') === -1);
+
+      has('нумерация листов', first, 'лист 1 из 2');
+      has('подписан диапазон дней', second, 'Пт–Вс');
+      log('подпись студии на обоих листах',
+        (html.match(/p-foot/g) || []).length === 2);
+      log('логотип и заголовок повторяются на каждом листе',
+        (html.match(/Расписание мастер-классов/g) || []).length === 2);
+
+      var one = ExportWeek.printHtml(week, { seats: true });
+      eq('книжный вариант остаётся одним листом', one.split('<div class="p-root').length - 1, 1);
+      log('в книжном варианте нет разрыва страницы', one.indexOf('p-next') === -1);
+    });
+  });
+
+  test('QR-код рядом с МК, у которого есть ссылка', function () {
+    return DB.loadWeek(MON).then(function (week) {
+      var html = ExportWeek.printHtml(week, { layout: 'landscape2', seats: true });
+
+      var qrCount = (html.match(/class="p-qr"/g) || []).length;
+      ok('QR появился у МК со ссылкой', qrCount >= 1, 'найдено ' + qrCount);
+      has('QR нарисован картинкой в самом файле', html, '<svg class="qr"');
+      has('в подписи QR указан МК', html, 'aria-label="Запись: МК по бисеру"');
+
+      /* «Свободная мастерская» ссылки не имеет — QR у неё быть не должно */
+      var slots = html.split('<div class="p-slot');
+      var free = slots.filter(function (s) { return s.indexOf('Свободная мастерская') !== -1; })[0];
+      log('у МК без ссылки QR нет', free && free.indexOf('p-qr') === -1);
+
+      var off = ExportWeek.printHtml(week, { layout: 'landscape2', qr: false });
+      log('QR можно отключить', off.indexOf('p-qr') === -1);
+    });
+  });
+
+  test('QR ведёт на страницу МК', function () {
+    return DB.workshops.all().then(function (ws) {
+      var biser = ws.filter(function (w) { return w.name === 'МК по бисеру'; })[0];
+      eq('ссылка в карточке', biser.url, 'https://marmiha.ru/biser');
+      var m = QR.matrix(U.href(biser.url));
+      ok('код построен', m.length >= 21);
+      /* полная проверка чтения — в tests/qrtest.html сторонним декодером */
+    });
+  });
+
   test('Ссылки на МК в печатной форме', function () {
     /* «МК по бисеру» получил ссылку в проверке дублей выше */
     return DB.loadWeek(MON).then(function (week) {
@@ -434,3 +499,4 @@
 </script>
 </body>
 </html>
+

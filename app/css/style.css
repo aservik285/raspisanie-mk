@@ -275,11 +275,24 @@ label.check input{flex:0 0 auto; margin:2px 0 0}
 .p-off{color:#8c9bb0}
 /* Ссылка на лист: кликается в PDF, но выглядит обычным текстом на бумаге */
 .p-link{color:inherit; text-decoration:none}
+
+/* QR на запись: размер в em, чтобы уменьшался вместе со шрифтом при подгонке под лист */
+.p-qr{flex:0 0 auto; margin-left:auto; padding-left:.6em; line-height:0}
+.p-qr .qr{width:3.6em; height:3.6em; display:block}
+.p-root.land .p-qr .qr{width:4em; height:4em}
+
+/* Альбомный лист: дни в две колонки, второй лист — с новой страницы */
+.p-cols{display:flex; gap:6mm; align-items:flex-start}
+.p-cols > .p-table{flex:1 1 0; min-width:0}
+.p-root.land .p-table th{width:7.2em}
+.p-root.land .p-qr .qr{width:3.4em; height:3.4em}
+.p-root.land .p-time{flex:0 0 6em}
+.p-next{break-before:page; page-break-before:always}
 .p-foot{margin-top:.7em; padding-top:.4em; border-top:1px solid #6AB6BD;
   text-align:center; color:#052649; font-size:.95em}
 
-/* Предпросмотр: настоящий лист A4 (210×297 мм с полями 10 мм), уменьшенный по ширине окна */
-.p-sheet{background:#fff; border:1px solid var(--line); overflow:hidden; margin:0 auto}
+/* Предпросмотр: настоящий лист A4 с полями 10 мм, уменьшенный по ширине окна */
+.p-sheet{background:#fff; border:1px solid var(--line); overflow:hidden; margin:0 auto 10px}
 .p-sheet-inner{width:190mm; transform-origin:top left}
 .p-fit{font-size:12px; margin-top:6px}
 .p-fit.ok{color:var(--ok)}

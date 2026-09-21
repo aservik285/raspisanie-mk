@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
@@ -40,6 +40,7 @@
 <script src="../app/js/view-masters.js"></script>
 <script src="../app/js/view-clients.js"></script>
 <script src="../app/js/view-data.js"></script>
+<script src="../app/js/qr.js"></script>
 <script src="../app/js/export-week.js"></script>
 <script>
 /* Проверяем, что экраны и модальные окна собираются и реагируют на клики.
@@ -380,7 +381,7 @@
       var fit = mq('[data-fit]');
       ok('индикатор показан', !!fit && fit.textContent.length > 0);
       ok('по умолчанию помещается на один лист',
-        fit.className.indexOf('ok') !== -1 && fit.textContent.indexOf('Помещается на один лист') === 0,
+        fit.className.indexOf('ok') !== -1 && fit.textContent.indexOf('Помещается: 1 лист A4') === 0,
         fit.textContent);
       ok('предпросмотр — лист A4', !!mq('.p-sheet .p-sheet-inner .p-root'));
 
@@ -400,6 +401,75 @@
       var fit = mq('[data-fit]');
       ok('с подгонкой «очень крупный» тоже влезает', fit.className.indexOf('ok') !== -1, fit.textContent);
       ok('сообщается об уменьшении шрифта', fit.textContent.indexOf('шрифт уменьшен') !== -1, fit.textContent);
+      return closeModal();
+    });
+  });
+
+  step('Альбомный вариант на два листа помещается на страницы', function () {
+    return DB.loadWeek(MON).then(function (week) {
+      var L = ExportWeek.layouts.landscape2;
+      var limit = ExportWeek.usableHeightPx({ layout: 'landscape2' });
+      ok('лист альбомный: шире, чем выше', L.w > L.h, L.w + '×' + L.h + ' мм');
+
+      ['m', 'l', 'xl'].forEach(function (size) {
+        var res = ExportWeek.fitToPage(week, {
+          layout: 'landscape2', size: size, seats: true,
+          logoSrc: window.SCHEDULEMK_LOGO, footer: 'Подпись'
+        });
+        var hs = ExportWeek.measureHeights(res.html, L.w);
+        eq('листов получилось (' + size + ')', hs.length, 2);
+        ok('оба листа влезают (' + size + ')',
+          res.fits && Math.max.apply(null, hs) <= limit,
+          'высоты ' + hs.map(function (h) { return h.toFixed(0); }).join(', ') +
+          ' при пределе ' + limit.toFixed(0));
+      });
+
+      /* на альбомном листе помещается более крупный шрифт, чем на книжном */
+      var land = ExportWeek.fitToPage(week, { layout: 'landscape2', size: 'xl', seats: true });
+      var port = ExportWeek.fitToPage(week, { layout: 'portrait1', size: 'xl', seats: true });
+      ok('альбомная раскладка позволяет шрифт не мельче книжной',
+        land.fontPt >= port.fontPt,
+        'альбомная ' + land.fontPt.toFixed(1) + ' pt, книжная ' + port.fontPt.toFixed(1) + ' pt');
+    });
+  });
+
+  step('Окно печати: выбор формата и QR', function () {
+    btnByText(stage.querySelector('.week-bar'), 'Печать / PDF').click();
+    return wait(400).then(function () {
+      ok('есть выбор формата', !!mq('[name=layout]'));
+      ok('есть галочка QR', !!mq('[name=qr]'));
+      eq('по умолчанию книжный на один лист', mq('[name=layout]').value, 'portrait1');
+      eq('листов в предпросмотре', mq('[data-preview]').querySelectorAll('.p-sheet').length, 1);
+
+      var sel = mq('[name=layout]');
+      sel.value = 'landscape2';
+      sel.dispatchEvent(new Event('change'));
+      return wait(500);
+    }).then(function () {
+      var sheets = mq('[data-preview]').querySelectorAll('.p-sheet');
+      eq('в предпросмотре два листа', sheets.length, 2);
+      var r = sheets[0].getBoundingClientRect();
+      ok('лист альбомный (шире, чем выше)', r.width > r.height,
+        Math.round(r.width) + '×' + Math.round(r.height));
+
+      var roots = mq('[data-preview]').querySelectorAll('.p-root');
+      ok('первый лист — начало недели', roots[0].textContent.indexOf('Понедельник') !== -1);
+      ok('второй лист — конец недели', roots[1].textContent.indexOf('Воскресенье') !== -1);
+      ok('второй лист печатается с новой страницы', roots[1].className.indexOf('p-next') !== -1);
+
+      ok('сообщение про два альбомных листа',
+        mq('[data-fit]').textContent.indexOf('2 листа A4, альбомных') !== -1,
+        mq('[data-fit]').textContent);
+
+      var qrs = mq('[data-preview]').querySelectorAll('svg.qr');
+      ok('QR-коды нарисованы', qrs.length >= 1, 'найдено ' + qrs.length);
+
+      var cb = mq('[name=qr]');
+      cb.checked = false;
+      cb.dispatchEvent(new Event('change'));
+      return wait(400);
+    }).then(function () {
+      eq('QR можно убрать', mq('[data-preview]').querySelectorAll('svg.qr').length, 0);
       return closeModal();
     });
   });
@@ -873,3 +943,4 @@
 </script>
 </body>
 </html>
+

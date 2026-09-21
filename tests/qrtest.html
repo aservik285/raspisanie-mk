@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Автотесты QR-кодов — Расписание МК</title>
+<style>
+ body{font:14px/1.4 "Segoe UI",system-ui,Arial,sans-serif; margin:20px; background:#f6f4f1; color:#2b2622}
+ .t{padding:4px 8px; border-left:4px solid #ccc; margin:3px 0; background:#fff}
+ .ok{border-color:#2e7d52}
+ .fail{border-color:#b3403a; background:#fbeeed}
+ .skip{border-color:#b8860b; background:#fdf6e3}
+ .sum{margin:12px 0; font-weight:700; padding:8px; background:#fff; border-radius:8px}
+ .sum.green{color:#2e7d52} .sum.red{color:#b3403a}
+ pre{white-space:pre-wrap; font-size:12px; color:#555; margin:2px 0 0}
+ #show{display:flex; gap:10px; flex-wrap:wrap; margin-top:14px; background:#fff; padding:10px; border-radius:8px}
+</style>
+</head>
+<body>
+<h1>Автотесты QR-кодов</h1>
+<div class="sum" id="sum">выполняются…</div>
+<div id="out"></div>
+<div id="show"></div>
+
+<script src="../app/js/qr.js"></script>
+<!-- сторонний декодер: им проверяем, что наши коды действительно читаются -->
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script>
+(function () {
+  var out = document.getElementById('out');
+  var passed = 0, failed = 0, skipped = 0;
+
+  function log(name, state, detail) {
+    var d = document.createElement('div');
+    var cls = state === true ? 'ok' : (state === 'skip' ? 'skip' : 'fail');
+    var mark = state === true ? '✔ ' : (state === 'skip' ? '— ' : '✘ ');
+    d.className = 't ' + cls;
+    d.innerHTML = mark + name + (detail ? '<pre>' + String(detail).replace(/</g, '&lt;') + '</pre>' : '');
+    out.appendChild(d);
+    if (state === true) passed++; else if (state === 'skip') skipped++; else failed++;
+  }
+  function ok(name, cond, detail) { log(name, !!cond, cond ? '' : (detail || '')); }
+  function eq(name, a, b) { log(name, a === b, a === b ? '' : 'получено ' + JSON.stringify(a) + ', ожидалось ' + JSON.stringify(b)); }
+
+  /* Рисуем матрицу в canvas, чтобы её мог прочитать сторонний декодер */
+  function toImage(m, scale, quiet) {
+    scale = scale || 4; quiet = quiet === undefined ? 4 : quiet;
+    var n = m.length, side = (n + quiet * 2) * scale;
+    var cv = document.createElement('canvas');
+    cv.width = cv.height = side;
+    var ctx = cv.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, side, side);
+    ctx.fillStyle = '#000';
+    for (var r = 0; r < n; r++) {
+      for (var c = 0; c < n; c++) {
+        if (m[r][c]) ctx.fillRect((c + quiet) * scale, (r + quiet) * scale, scale, scale);
+      }
+    }
+    return { canvas: cv, data: ctx.getImageData(0, 0, side, side), side: side };
+  }
+
+  function decode(text) {
+    var m = QR.matrix(text);
+    var img = toImage(m);
+    var res = window.jsQR ? jsQR(img.data.data, img.side, img.side) : null;
+    return { matrix: m, size: m.length, decoded: res ? res.data : null, canvas: img.canvas };
+  }
+
+  var CASES = [
+    { name: 'короткий адрес', text: 'https://marmiha.ru/mk' },
+    { name: 'адрес с путём и параметром', text: 'https://marmiha.ru/kurs-vyazaniya?utm_source=raspisanie' },
+    { name: 'латиница с цифрами', text: 'HELLO WORLD 1234567890' },
+    { name: 'кириллица (UTF-8, длиннее байтами)', text: 'МК по макраме — запись на marmiha.ru' },
+    { name: 'длинный адрес (~120 символов)', text: 'https://marmiha.ru/master-klassy/keramika/zapis-na-zanyatie?data=2026-10-05&time=1600&mk=keramika&ref=raspisanie-pdf' },
+    { name: 'предельная длина (200 символов)', text: new Array(21).join('abcdefghij') }
+  ];
+
+  var noDecoder = !window.jsQR;
+
+  /* ---------- Проверки ---------- */
+
+  CASES.forEach(function (c) {
+    var h = document.createElement('div');
+    h.innerHTML = '<b style="display:block;margin-top:10px">' + c.name + ' (' + c.text.length + ' симв.)</b>';
+    out.appendChild(h);
+
+    var r;
+    try { r = decode(c.text); }
+    catch (e) { log('построение кода', false, e.message); return; }
+
+    ok('матрица квадратная и нужного размера',
+      r.size >= 21 && (r.size - 17) % 4 === 0 && r.matrix.every(function (row) { return row.length === r.size; }),
+      'размер ' + r.size);
+
+    /* поисковые узоры в трёх углах */
+    var m = r.matrix, n = r.size;
+    ok('поисковый узор слева сверху', m[0][0] && m[0][6] && m[6][0] && !m[1][1] && m[2][2]);
+    ok('поисковый узор справа сверху', m[0][n - 1] && m[6][n - 7]);
+    ok('поисковый узор слева снизу', m[n - 1][0] && m[n - 7][6]);
+    ok('тёмный модуль на месте', m[n - 8][8] === true);
+
+    if (noDecoder) {
+      log('чтение сторонним декодером', 'skip', 'библиотека jsQR не загрузилась (нет интернета) — проверка пропущена');
+    } else {
+      eq('сторонний декодер прочитал тот же текст', r.decoded, c.text);
+    }
+
+    var box = document.createElement('div');
+    box.style.textAlign = 'center';
+    box.innerHTML = QR.svg(c.text, { size: '90px' }) +
+      '<div style="font-size:11px;color:#777;max-width:110px">' + c.name + '</div>';
+    document.getElementById('show').appendChild(box);
+  });
+
+  /* ---------- Версия подбирается по длине ---------- */
+
+  var h2 = document.createElement('div');
+  h2.innerHTML = '<b style="display:block;margin-top:10px">Подбор версии и отрисовка</b>';
+  out.appendChild(h2);
+
+  eq('короткая строка — версия 1 (21 модуль)', QR.matrix('abc').length, 21);
+  ok('строка на 40 символов требует версии побольше', QR.matrix(new Array(5).join('abcdefghij')).length > 21);
+
+  var svg = QR.svg('https://marmiha.ru/mk', { size: '20mm' });
+  ok('svg() возвращает картинку', svg.indexOf('<svg') === 0 && svg.indexOf('</svg>') > 0);
+  ok('размер задан в миллиметрах для печати', svg.indexOf('width="20mm"') !== -1);
+  ok('модули нарисованы одним контуром', (svg.match(/<path/g) || []).length === 1);
+  ok('есть белое поле под код', svg.indexOf('<rect') !== -1);
+
+  var tooLong = '';
+  for (var i = 0; i < 400; i++) tooLong += 'x';
+  var msg = '';
+  try { QR.matrix(tooLong); } catch (e) { msg = e.message; }
+  ok('слишком длинная ссылка отклоняется понятным сообщением',
+    msg.indexOf('слишком длинная') !== -1, msg);
+
+  /* ---------- Итог ---------- */
+
+  var sum = document.getElementById('sum');
+  sum.textContent = 'Проверок пройдено: ' + passed + ', провалено: ' + failed +
+    (skipped ? ', пропущено: ' + skipped : '');
+  sum.className = 'sum ' + (failed ? 'red' : 'green');
+  document.title = (failed ? 'FAIL ' : 'OK ') + passed + '/' + (passed + failed);
+})();
+</script>
+</body>
+</html>

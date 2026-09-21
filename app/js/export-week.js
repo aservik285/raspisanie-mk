@@ -55,39 +55,68 @@ var ExportWeek = (function () {
   /* ======================= Лист A4 и подгонка под одну страницу ======================= */
 
   var MM = 96 / 25.4;              // мм в пикселях при стандартных 96 dpi
-  var PAGE_W_MM = 190;             // 210 мм минус поля 10 мм с каждой стороны
-  var PAGE_H_MM = 277;             // 297 мм минус поля
   var SAFETY = 0.97;               // запас на различия браузеров и драйверов принтера
   var BASE_PT = { m: 12, l: 14, xl: 16 };   // должно совпадать с .p-root / .sz-l / .sz-xl в style.css
   var MIN_PT = 7.5;
 
-  function usableHeightPx() { return PAGE_H_MM * MM * SAFETY; }
+  /*
+   * Варианты листа. Размеры — уже за вычетом полей 10 мм с каждой стороны.
+   * groups — какие дни недели попадают на каждый лист (0 = понедельник).
+   */
+  var LAYOUTS = {
+    portrait1: {
+      page: 'A4 portrait', w: 190, h: 277,
+      groups: [[0, 1, 2, 3, 4, 5, 6]],
+      title: 'один лист, книжная'
+    },
+    landscape2: {
+      page: 'A4 landscape', w: 277, h: 190,
+      groups: [[0, 1, 2, 3], [4, 5, 6]],
+      columns: 2,                    // альбомный лист низкий, зато широкий — дни в две колонки
+      title: 'два листа, альбомная'
+    }
+  };
 
-  /* Высота вёрстки при печатной ширине листа: меряем скрытым блоком в 190 мм */
-  function measureHeight(html) {
+  function layoutOf(opts) { return LAYOUTS[(opts || {}).layout] || LAYOUTS.portrait1; }
+  function usableHeightPx(opts) { return layoutOf(opts).h * MM * SAFETY; }
+  function pageCount(opts) { return layoutOf(opts).groups.length; }
+
+  /*
+   * Высота каждого листа при его печатной ширине: меряем скрытым блоком.
+   * Возвращает массив высот — по одной на лист.
+   */
+  function measureHeights(html, widthMm) {
     var box = document.createElement('div');
     box.className = 'p-measure';
+    box.style.width = widthMm + 'mm';
     box.innerHTML = html;
     document.body.appendChild(box);
-    var el = box.querySelector('.p-root');
-    var h = el ? el.getBoundingClientRect().height : 0;
+    var hs = Array.prototype.map.call(box.querySelectorAll('.p-root'), function (el) {
+      return el.getBoundingClientRect().height;
+    });
     box.remove();
-    return h;
+    return hs.length ? hs : [0];
+  }
+
+  function measureHeight(html, widthMm) {
+    return Math.max.apply(null, measureHeights(html, widthMm || layoutOf({}).w));
   }
 
   /*
-   * Подбирает кегль так, чтобы расписание поместилось на один лист.
+   * Подбирает кегль так, чтобы каждый лист поместился на свою страницу.
    * Возвращает { html, fontPt, basePt, height, fits, shrunk }.
    */
   function fitToPage(week, opts) {
+    var L = layoutOf(opts);
     var basePt = BASE_PT[opts.size] || BASE_PT.l;
-    var limit = usableHeightPx();
+    var limit = L.h * MM * SAFETY;
 
     function build(pt) { return printHtml(week, Object.assign({}, opts, { fontPt: pt })); }
+    function tallest(html) { return Math.max.apply(null, measureHeights(html, L.w)); }
 
     /* Выбранный размер и так помещается — ничего не трогаем */
     var html = printHtml(week, Object.assign({}, opts, { fontPt: null }));
-    var h = measureHeight(html);
+    var h = tallest(html);
     if (h <= limit) {
       return { html: html, fontPt: basePt, basePt: basePt, height: h, fits: true, shrunk: false };
     }
@@ -97,14 +126,14 @@ var ExportWeek = (function () {
      * поэтому ищем максимальный подходящий кегль делением отрезка, а не одной формулой.
      */
     var lo = MIN_PT, hi = basePt;
-    var best = build(lo), bestPt = lo, bestH = measureHeight(best);
+    var best = build(lo), bestPt = lo, bestH = tallest(best);
     if (bestH > limit) {
       return { html: best, fontPt: lo, basePt: basePt, height: bestH, fits: false, shrunk: true };
     }
     for (var i = 0; i < 8 && hi - lo > 0.1; i++) {
       var mid = (lo + hi) / 2;
       var candidate = build(mid);
-      var ch = measureHeight(candidate);
+      var ch = tallest(candidate);
       if (ch <= limit) { lo = mid; best = candidate; bestPt = mid; bestH = ch; }
       else { hi = mid; }
     }
@@ -127,9 +156,36 @@ var ExportWeek = (function () {
     return '<a class="p-link" href="' + U.esc(U.href(w.url)) + '">' + name + '</a>';
   }
 
+  /*
+   * QR рядом с МК: ведёт на страницу записи из карточки МК.
+   * Код рисуется своим генератором (app/js/qr.js) прямо в SVG — печать
+   * не зависит от интернета, а адрес не уходит на сторонние сервисы.
+   */
+  function pQr(w, opts) {
+    if (opts.qr === false || !w || !w.url) return '';
+    try {
+      return '<span class="p-qr">' +
+        QR.svg(U.href(w.url), { margin: 1, size: '18mm', title: 'Запись: ' + w.name }) +
+        '</span>';
+    } catch (e) {
+      console.warn('QR не построен для «' + w.name + '»:', e.message);
+      return '';
+    }
+  }
+
   function printHtml(week, opts) {
     opts = opts || {};
-    var rows = week.days.map(function (d) {
+    var L = layoutOf(opts);
+    return L.groups.map(function (dayIndexes, pageNo) {
+      return pageHtml(week, opts, dayIndexes, pageNo, L);
+    }).join('');
+  }
+
+  function pageHtml(week, opts, dayIndexes, pageNo, L) {
+    var days = dayIndexes.map(function (i) { return week.days[i]; })
+      .filter(function (d) { return !!d; });
+
+    var dayRows = days.map(function (d) {
       var events = d.events.filter(function (it) { return it.ev.status !== 'cancelled'; });
       var cells = events.length
         ? events.map(function (it) {
@@ -148,22 +204,43 @@ var ExportWeek = (function () {
             U.esc(U.timeRange(it.ev.time_start, it.ev.time_end)) + '</span>' +
             '<span class="p-body"><span class="p-name">' + pName(w, opts, '—') + '</span>' + seats +
             (extra.length ? '<span class="p-extra">' + extra.join(' · ') + '</span>' : '') +
-            '</span></div>';
+            '</span>' + pQr(w, opts) + '</div>';
         }).join('')
         : '<div class="p-slot p-off">выходной</div>';
       return '<tr><th>' + U.wdFull(d.weekday) + '<div class="p-date">' + U.fmtDayMonth(d.date) + '</div></th>' +
         '<td>' + cells + '</td></tr>';
-    }).join('');
+    });
+
+    /* На альбомном листе дни идут в две колонки — иначе ширина простаивает,
+       а высоты не хватает и шрифт приходится мельчить. */
+    var table;
+    if (L.columns === 2 && dayRows.length > 1) {
+      var half = Math.ceil(dayRows.length / 2);
+      table = '<div class="p-cols">' +
+        '<table class="p-table">' + dayRows.slice(0, half).join('') + '</table>' +
+        '<table class="p-table">' + dayRows.slice(half).join('') + '</table>' +
+        '</div>';
+    } else {
+      table = '<table class="p-table">' + dayRows.join('') + '</table>';
+    }
 
     var logo = opts.logo !== false && opts.logoSrc
       ? '<img class="p-logo" src="' + U.esc(opts.logoSrc) + '" alt="">' : '';
 
-    return '<div class="p-root ' + (opts.size === 'xl' ? 'sz-xl' : (opts.size === 'm' ? '' : 'sz-l')) + '"' +
+    /* На втором и следующих листах повторяем шапку и добавляем, какие это дни */
+    var span = days.length && L.groups.length > 1
+      ? U.wdShort(days[0].weekday) + '–' + U.wdShort(days[days.length - 1].weekday)
+      : '';
+
+    return '<div class="p-root ' + (opts.size === 'xl' ? 'sz-xl' : (opts.size === 'm' ? '' : 'sz-l')) +
+      (L.page.indexOf('landscape') !== -1 ? ' land' : '') + (pageNo > 0 ? ' p-next' : '') + '"' +
       (opts.fontPt ? ' style="font-size:' + (Math.round(opts.fontPt * 10) / 10) + 'pt"' : '') + '>' +
       '<div class="p-head">' + logo +
       '<div class="p-titles"><h2>Расписание мастер-классов</h2>' +
-      '<div class="p-week">' + U.weekTitle(week.monday) + '</div></div></div>' +
-      '<table class="p-table">' + rows + '</table>' +
+      '<div class="p-week">' + U.weekTitle(week.monday) +
+      (span ? ' · ' + span + ' · лист ' + (pageNo + 1) + ' из ' + L.groups.length : '') +
+      '</div></div></div>' +
+      table +
       (opts.footer ? '<div class="p-foot">' +
         U.esc(String(opts.footer).trim()).replace(/\n/g, '<br>') + '</div>' : '') +
       '</div>';
@@ -182,6 +259,11 @@ var ExportWeek = (function () {
           '<label class="row"><input type="checkbox" name="price" checked> стоимость</label>' +
           '<label class="row"><input type="checkbox" name="master"> мастер</label>' +
           '<label class="row"><input type="checkbox" name="logo" checked> логотип</label>' +
+          '<label class="row"><input type="checkbox" name="qr" checked> QR-коды на запись</label>' +
+          '<label class="row">формат <select name="layout">' +
+          '<option value="portrait1">книжная, 1 лист</option>' +
+          '<option value="landscape2">альбомная, 2 листа: Пн–Чт и Пт–Вс</option>' +
+          '</select></label>' +
           '<label class="row">размер шрифта <select name="size">' +
           '<option value="m">обычный</option>' +
           '<option value="l" selected>крупный</option>' +
@@ -204,41 +286,58 @@ var ExportWeek = (function () {
             return o;
           }
 
-          /* Предпросмотр — настоящий лист A4, уменьшенный по ширине окна */
+          /* Предпросмотр — настоящие листы A4 в масштабе, каждый своей страницей */
           function draw() {
             var o = opts();
+            var L = layoutOf(o);
+            var limit = usableHeightPx(o);
+
             var res = o.fit ? fitToPage(week, o) : (function () {
               var html = printHtml(week, o);
-              return { html: html, height: measureHeight(html), fits: false, shrunk: false, fontPt: 0 };
+              var hs = measureHeights(html, L.w);
+              return {
+                html: html, height: Math.max.apply(null, hs), heights: hs,
+                fits: Math.max.apply(null, hs) <= limit, shrunk: false, fontPt: 0
+              };
             })();
-            if (!o.fit) res.fits = res.height <= usableHeightPx();
+            var heights = res.heights || measureHeights(res.html, L.w);
 
+            /* каждый лист рисуем отдельной страницей нужной ориентации */
             var box = U.$('[data-preview]', root);
-            var pageW = PAGE_W_MM * MM, pageH = PAGE_H_MM * MM;
-            var scale = Math.min(1, (box.clientWidth - 2) / pageW);
-            var pages = Math.max(1, Math.ceil(res.height / usableHeightPx()));
+            var pageW = L.w * MM, pageH = L.h * MM;
+            var scale = Math.min(1, (box.clientWidth - 4) / pageW);
 
-            box.innerHTML = '<div class="p-sheet" style="width:' + Math.round(pageW * scale) + 'px;' +
-              'height:' + Math.round(pageH * scale * pages) + 'px">' +
-              '<div class="p-sheet-inner" style="transform:scale(' + scale.toFixed(3) + ')">' +
-              res.html + '</div></div>';
+            var tmp = document.createElement('div');
+            tmp.innerHTML = res.html;
+            var sheets = Array.prototype.map.call(tmp.querySelectorAll('.p-root'), function (el, i) {
+              var over = heights[i] > limit ? Math.ceil(heights[i] / limit) : 1;
+              return '<div class="p-sheet" style="width:' + Math.round(pageW * scale) + 'px;' +
+                'height:' + Math.round(pageH * scale * over) + 'px">' +
+                '<div class="p-sheet-inner" style="width:' + L.w + 'mm;' +
+                'transform:scale(' + scale.toFixed(3) + ')">' + el.outerHTML + '</div></div>';
+            }).join('');
+            box.innerHTML = sheets;
 
             var fitBox = U.$('[data-fit]', root);
+            var n = L.groups.length;
+            var listok = n + ' ' + U.plural(n, 'лист', 'листа', 'листов') + ' A4, ' +
+              (L.page.indexOf('landscape') !== -1 ? 'альбомных' : 'книжный');
             if (res.fits) {
               fitBox.className = 'p-fit ok';
-              fitBox.textContent = res.shrunk
-                ? 'Помещается на один лист A4 (шрифт уменьшен до ' +
-                  (Math.round(res.fontPt * 10) / 10) + ' pt, чтобы всё влезло)'
-                : 'Помещается на один лист A4';
+              fitBox.textContent = 'Помещается: ' + listok +
+                (res.shrunk ? ' (шрифт уменьшен до ' + (Math.round(res.fontPt * 10) / 10) +
+                  ' pt, чтобы всё влезло)' : '');
             } else {
+              var pages = Math.max(1, Math.ceil(res.height / limit));
               fitBox.className = 'p-fit over';
-              fitBox.textContent = 'Не помещается на один лист: выйдет ' + pages + ' ' +
-                U.plural(pages, 'лист', 'листа', 'листов') +
-                '. Включите «уместить на один лист» или выберите размер поменьше.';
+              fitBox.textContent = 'Не помещается: один из листов займёт ' + pages + ' ' +
+                U.plural(pages, 'страницу', 'страницы', 'страниц') +
+                '. Включите «уместить на лист» или выберите размер поменьше.';
             }
 
             U.$('[data-logo-reset]', root).hidden = logoSrc === DEFAULT_LOGO;
             api.printHtml = res.html;
+            api.layout = L;
           }
           api.opts = opts;
 
@@ -278,8 +377,8 @@ var ExportWeek = (function () {
             text: 'Печать / PDF', cls: 'primary',
             act: function (api) {
               saveSignature(api.opts().footer);
-              doPrint(api.printHtml);   // печатаем ровно то, что в предпросмотре
-              return false;             // окно оставляем открытым
+              doPrint(api.printHtml, api.layout);   // печатаем ровно то, что в предпросмотре
+              return false;                          // окно оставляем открытым
             }
           }
         ]
@@ -288,7 +387,8 @@ var ExportWeek = (function () {
   }
 
   /* Печатаем прямо из этой страницы: скрываем интерфейс, показываем область печати. */
-  function doPrint(html) {
+  function doPrint(html, layout) {
+    var L = layout || layoutOf({});
     var area = document.getElementById('print-area');
     if (!area) {
       area = document.createElement('div');
@@ -296,6 +396,15 @@ var ExportWeek = (function () {
       document.body.appendChild(area);
     }
     area.innerHTML = html;
+
+    /* Ориентацию листа задаём правилом @page — оно глобальное, поэтому ставим его на время печати */
+    var pageStyle = document.getElementById('print-page-style');
+    if (!pageStyle) {
+      pageStyle = document.createElement('style');
+      pageStyle.id = 'print-page-style';
+      document.head.appendChild(pageStyle);
+    }
+    pageStyle.textContent = '@media print{@page{size:' + L.page + '; margin:10mm}}';
     document.body.classList.add('printing');
     var done = function () {
       document.body.classList.remove('printing');
@@ -430,7 +539,8 @@ var ExportWeek = (function () {
     download: download, defaultSignature: DEFAULT_SIGNATURE, defaultLogo: DEFAULT_LOGO,
     loadSignature: loadSignature, saveSignature: saveSignature,
     loadLogo: loadLogo, saveLogo: saveLogo,
-    fitToPage: fitToPage, measureHeight: measureHeight, usableHeightPx: usableHeightPx,
+    fitToPage: fitToPage, measureHeight: measureHeight, measureHeights: measureHeights,
+    usableHeightPx: usableHeightPx, layouts: LAYOUTS, layoutOf: layoutOf, pageCount: pageCount,
     baseFontPt: BASE_PT
   };
 })();
