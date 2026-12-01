@@ -547,6 +547,47 @@
       .then(function (src) { eq('в настройках снова стандартный', src, ExportWeek.defaultLogo); });
   });
 
+  step('Занятие с записями подсвечено в расписании', function () {
+    var booked = stage.querySelectorAll('.slot.booked');
+    ok('подсвечено ровно одно занятие — то, на которое есть запись', booked.length === 1,
+      'подсвечено: ' + booked.length);
+    ok('подсвечено занятие с клиентом',
+      booked.length === 1 && booked[0].textContent.indexOf('Сидорова Ольга') !== -1);
+    var bg = booked.length ? getComputedStyle(booked[0]).backgroundColor : '';
+    var plain = stage.querySelector('.slot:not(.booked)');
+    ok('фон отличается от обычного занятия',
+      !!plain && bg !== getComputedStyle(plain).backgroundColor, bg);
+  });
+
+  step('Окно «Ближайшие группы»', function () {
+    btnByText(stage.querySelector('.week-bar'), 'Ближайшие группы').click();
+    return wait(400).then(function () {
+      var pv = mq('[data-preview]');
+      ok('предпросмотр построен', !!pv && pv.querySelectorAll('.p-root').length === 1);
+      var root = pv.querySelector('.p-root');
+      ok('лист оформлен как листовка', root.className.indexOf('g-root') !== -1);
+      ok('заголовок «Ближайшие группы»', root.textContent.indexOf('Ближайшие группы') !== -1);
+      ok('логотип на листе', !!root.querySelector('img.p-logo'));
+      ok('неделя в шапке', !!root.querySelector('.p-week'));
+      ok('день недели с датой', !!root.querySelector('.p-date'));
+      ok('время занятия', !!root.querySelector('.p-time'));
+
+      var slots = root.querySelectorAll('.p-slot');
+      ok('на листе только набранная группа', slots.length === 1, 'строк на листе: ' + slots.length);
+      ok('это занятие с записью', slots.length === 1 && slots[0].textContent.indexOf('Свободная мастерская') !== -1);
+      ok('свободные места показаны', root.textContent.indexOf('свободно') !== -1);
+      ok('QR на запись есть', !!root.querySelector('svg.qr'));
+
+      ok('приглашение в подписи', root.textContent.indexOf('Добро пожаловать!') !== -1);
+      ok('телефон в подписи', root.textContent.indexOf('+7 925 042 777 2') !== -1);
+      ok('сайт в подписи', root.textContent.indexOf('marmiha.ru') !== -1);
+      ok('выбора формата листа здесь нет', !mq('[name=layout]'));
+      ok('умещается на лист', mq('[data-fit]').className.indexOf('ok') !== -1,
+        mq('[data-fit]').textContent);
+      return closeModal();
+    });
+  });
+
   step('Карточка МК: состав составного', function () {
     WorkshopsView.openForm(null);
     return wait(250).then(function () {

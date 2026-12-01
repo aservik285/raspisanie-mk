@@ -447,6 +447,101 @@
     });
   });
 
+  test('Даты на листе расписания — по желанию, по умолчанию их нет', function () {
+    return DB.loadWeek(MON).then(function (week) {
+      var html = ExportWeek.printHtml(week, { seats: true });
+      log('дат у дней нет', html.indexOf('p-date') === -1);
+      log('строки с неделей в шапке нет', html.indexOf('p-week') === -1);
+      has('дни недели остались', html, 'Понедельник');
+      has('заголовок остался', html, 'Расписание мастер-классов');
+
+      var on = ExportWeek.printHtml(week, { seats: true, dates: true });
+      has('дата дня возвращается галочкой', on, '<div class="p-date">05.10</div>');
+      has('неделя в шапке возвращается тоже', on, '5–11 октября 2026');
+
+      var land = ExportWeek.printHtml(week, { layout: 'landscape2' });
+      log('в альбомном варианте дат тоже нет', land.indexOf('p-date') === -1);
+    });
+  });
+
+  test('МК с записями выделен на листе другим цветом', function () {
+    return DB.loadWeek(MON).then(function (week) {
+      var html = ExportWeek.printHtml(week, { seats: true });
+      var marked = (html.match(/p-slot p-booked/g) || []).length;
+      ok('занятие с записями выделено', marked >= 1, 'выделено занятий: ' + marked);
+
+      var slots = html.split('<div class="p-slot');
+      var booked = slots.filter(function (s) { return s.indexOf('МК по макраме') !== -1; })[0];
+      ok('выделен именно МК с записями', !!booked && /^ p-booked"/.test(booked));
+      has('у полной группы написано «мест нет»', booked, '(мест нет)');
+
+      var free = slots.filter(function (s) { return s.indexOf('Свободная мастерская') !== -1; })[0];
+      log('у занятия без записей выделения нет', free && free.indexOf('p-booked') === -1);
+
+      var off = ExportWeek.printHtml(week, { seats: true, mark: false });
+      log('выделение можно отключить', off.indexOf('p-booked') === -1);
+    });
+  });
+
+  test('Лист «Ближайшие группы»: только набранные группы', function () {
+    return DB.loadWeek(MON).then(function (week) {
+      var html = ExportWeek.printHtml(week, {
+        only: 'booked', title: 'Ближайшие группы', dates: true, seats: true,
+        logoSrc: 'app/img/logo-kit.jpg',
+        footer: ExportWeek.defaultGroupsSignature
+      });
+      has('заголовок', html, 'Ближайшие группы');
+      has('логотип', html, '<img class="p-logo" src="app/img/logo-kit.jpg"');
+      has('неделя', html, '5–11 октября 2026');
+      has('день недели', html, 'Понедельник');
+      has('дата', html, '05.10');
+      has('время', html, '17:30–20:00');
+      has('МК с записями', html, 'МК по макраме');
+      has('свободные места', html, '(мест нет)');
+      has('QR на запись', html, '<svg class="qr"');
+      has('приглашение в подписи', html, 'Добро пожаловать!');
+      has('телефон в подписи', html, '+7 925 042 777 2');
+      has('подпись оформлена как у листовки', html, 'p-foot g-foot');
+      has('лист помечен как листовка', html, 'g-root');
+
+      log('МК без записей на лист не попал', html.indexOf('Свободная мастерская') === -1);
+      log('дни без набранных групп не печатаются', html.indexOf('Воскресенье') === -1);
+      log('выходных на листовке нет', html.indexOf('выходной') === -1);
+      log('внутри листовки лишних выделений нет', html.indexOf('p-booked') === -1);
+      eq('лист один', html.split('<div class="p-root').length - 1, 1);
+    });
+  });
+
+  test('Лист «Ближайшие группы» без единой записи', function () {
+    return DB.loadWeek(MON).then(function (week) {
+      var empty = {
+        monday: week.monday, dates: week.dates,
+        days: week.days.map(function (d) {
+          return { date: d.date, weekday: d.weekday, events: [] };
+        })
+      };
+      var html = ExportWeek.printHtml(empty, {
+        only: 'booked', title: 'Ближайшие группы', dates: true, footer: 'Добро пожаловать!'
+      });
+      has('вместо пустого листа — пояснение', html, 'На этой неделе набранных групп пока нет.');
+      log('пустой таблицы нет', html.indexOf('<table') === -1);
+      has('шапка на месте', html, 'Ближайшие группы');
+    });
+  });
+
+  test('Подпись листовки хранится отдельно от подписи расписания', function () {
+    return ExportWeek.loadSignature('groups').then(function (sig) {
+      eq('по умолчанию приглашающая', sig, ExportWeek.defaultGroupsSignature);
+      return ExportWeek.saveSignature('Ждём вас!', 'groups');
+    }).then(function () {
+      return Promise.all([ExportWeek.loadSignature('groups'), ExportWeek.loadSignature()]);
+    }).then(function (r) {
+      eq('подпись листовки сохранилась', r[0], 'Ждём вас!');
+      eq('подпись расписания не изменилась', r[1], ExportWeek.defaultSignature);
+      return ExportWeek.saveSignature(ExportWeek.defaultGroupsSignature, 'groups');
+    });
+  });
+
   test('Выгрузка и загрузка резервной копии', function () {
     var backup;
     return LocalStore.dump().then(function (d) {

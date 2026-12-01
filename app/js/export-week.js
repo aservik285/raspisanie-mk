@@ -12,12 +12,23 @@ var ExportWeek = (function () {
     '📍 ТЦ «Градъ», ул. Солнечная, 3А стр. 1, цокольный этаж, павильон 30\n' +
     '📝 Запись: +7 925 042 777 2 · marmiha.ru';
 
-  function loadSignature() {
-    return DB.settings.get('signature', DEFAULT_SIGNATURE);
+  /* У листовки «Ближайшие группы» подпись своя — приглашающая, без адреса */
+  var DEFAULT_GROUPS_SIGNATURE =
+    'Добро пожаловать!\n' +
+    'Запись по телефону\n' +
+    '+7 925 042 777 2\n' +
+    'или на сайте marmiha.ru';
+
+  /* key: 'groups' — подпись листовки «Ближайшие группы», иначе общая подпись студии */
+  function sigKey(key) { return key === 'groups' ? 'signature_groups' : 'signature'; }
+  function sigDefault(key) { return key === 'groups' ? DEFAULT_GROUPS_SIGNATURE : DEFAULT_SIGNATURE; }
+
+  function loadSignature(key) {
+    return DB.settings.get(sigKey(key), sigDefault(key));
   }
 
-  function saveSignature(text) {
-    return DB.settings.set('signature', text);
+  function saveSignature(text, key) {
+    return DB.settings.set(sigKey(key), text);
   }
 
   /*
@@ -211,20 +222,41 @@ var ExportWeek = (function () {
     }).join('');
   }
 
+  /* Занятие, на которое уже кто-то записан (составной МК записей иметь не может) */
+  function hasBooking(it) { return !it.isComposite && it.taken > 0; }
+
   function pageHtml(week, opts, dayIndexes, pageNo, L) {
+    /*
+     * only:'booked' — листовка «Ближайшие группы»: в ней только занятия
+     * с набранными участниками, а дни без таких занятий не печатаются вовсе.
+     */
+    var booked = opts.only === 'booked';
+    function visible(it) {
+      return it.ev.status !== 'cancelled' && (!booked || hasBooking(it));
+    }
+
     var days = dayIndexes.map(function (i) { return week.days[i]; })
       .filter(function (d) { return !!d; });
+    if (booked) {
+      days = days.filter(function (d) { return d.events.some(visible); });
+    }
 
     var cols = Math.min(L.columns || 1, days.length);
 
     var dayRows = days.map(function (d) {
-      var events = d.events.filter(function (it) { return it.ev.status !== 'cancelled'; });
+      var events = d.events.filter(visible);
       var cells = events.length
         ? events.map(function (it) {
           var w = it.workshop;
           var seats = '';
-          if (!it.isComposite && it.capacity !== null && opts.seats !== false) {
-            seats = ' <span class="p-seats">(свободно ' + it.free + ' из ' + it.capacity + ')</span>';
+          if (!it.isComposite && opts.seats !== false) {
+            if (it.capacity !== null) {
+              seats = ' <span class="p-seats">' +
+                (it.free > 0 ? '(свободно ' + it.free + ' из ' + it.capacity + ')' : '(мест нет)') +
+                '</span>';
+            } else if (booked && it.taken) {
+              seats = ' <span class="p-seats">(записано ' + it.taken + ')</span>';
+            }
           }
           var extra = [];
           if (it.isComposite && it.parts.length) {
@@ -232,23 +264,31 @@ var ExportWeek = (function () {
           }
           if (opts.price !== false && w && w.price) extra.push(U.esc(U.money(w.price)));
           if (opts.master && it.master) extra.push(U.esc(it.master.fio));
-          return '<div class="p-slot"><span class="p-time">' +
+          /*
+           * В расписании занятия с записями выделены фоном: сразу видно, где группа
+           * уже набирается. В листовке «Ближайшие группы» такие все — там не выделяем.
+           */
+          var mark = (!booked && opts.mark !== false && hasBooking(it)) ? ' p-booked' : '';
+          return '<div class="p-slot' + mark + '"><span class="p-time">' +
             U.esc(U.timeRange(it.ev.time_start, it.ev.time_end)) + '</span>' +
             '<span class="p-body"><span class="p-name">' + pName(w, opts, '—') + '</span>' + seats +
             (extra.length ? '<span class="p-extra">' + extra.join(' · ') + '</span>' : '') +
             '</span>' + pQr(w, opts) + '</div>';
         }).join('')
         : '<div class="p-slot p-off">выходной</div>';
+      /* Даты на листе — по желанию: расписание недели печатается и без них */
+      var dayDate = opts.dates ? U.fmtDayMonth(d.date) : '';
       /*
        * В несколько колонок день пишем строкой-заголовком над занятиями:
        * отдельный столбец с названием дня съедал бы ширину в каждой колонке.
        */
       if (cols > 1) {
         return '<tr class="p-dayhead"><th>' + U.wdFull(d.weekday) +
-          '<span class="p-date"> · ' + U.fmtDayMonth(d.date) + '</span></th></tr>' +
+          (dayDate ? '<span class="p-date"> · ' + dayDate + '</span>' : '') + '</th></tr>' +
           '<tr><td>' + cells + '</td></tr>';
       }
-      return '<tr><th>' + U.wdFull(d.weekday) + '<div class="p-date">' + U.fmtDayMonth(d.date) + '</div></th>' +
+      return '<tr><th>' + U.wdFull(d.weekday) +
+        (dayDate ? '<div class="p-date">' + dayDate + '</div>' : '') + '</th>' +
         '<td>' + cells + '</td></tr>';
     });
 
@@ -259,11 +299,12 @@ var ExportWeek = (function () {
      * получаются крупнее.
      */
     var table;
-    if (cols > 1) {
+    if (!days.length) {
+      /* Листовка без единой набранной группы: пустой лист сбивает с толку, пишем словами */
+      table = '<div class="g-empty">На этой неделе набранных групп пока нет.</div>';
+    } else if (cols > 1) {
       var weights = days.map(function (d) {
-        return Math.max(1, d.events.filter(function (it) {
-          return it.ev.status !== 'cancelled';
-        }).length);
+        return Math.max(1, d.events.filter(visible).length);
       });
       table = '<div class="p-cols">' + splitColumns(dayRows, weights, cols).map(function (part) {
         return '<table class="p-table">' + part.join('') + '</table>';
@@ -283,55 +324,95 @@ var ExportWeek = (function () {
     var last = L.groups.length - 1;
     var head = pageNo === 0
       ? '<div class="p-head">' + logo +
-        '<div class="p-titles"><h2>Расписание мастер-классов</h2>' +
-        '<div class="p-week">' + U.weekTitle(week.monday) + '</div></div></div>'
+        '<div class="p-titles"><h2>' + U.esc(opts.title || 'Расписание мастер-классов') + '</h2>' +
+        (opts.dates ? '<div class="p-week">' + U.weekTitle(week.monday) + '</div>' : '') +
+        '</div></div>'
       : '';
     var foot = (pageNo === last && opts.footer)
-      ? '<div class="p-foot">' + U.esc(String(opts.footer).trim()).replace(/\n/g, '<br>') + '</div>'
+      ? '<div class="p-foot' + (booked ? ' g-foot' : '') + '">' +
+        U.esc(String(opts.footer).trim()).replace(/\n/g, '<br>') + '</div>'
       : '';
 
     return '<div class="p-root ' + (opts.size === 'xl' ? 'sz-xl' : (opts.size === 'm' ? '' : 'sz-l')) +
+      (booked ? ' g-root' : '') +
       (L.page.indexOf('landscape') !== -1 ? ' land' : '') + (pageNo > 0 ? ' p-next' : '') + '"' +
       (opts.fontPt ? ' style="font-size:' + (Math.round(opts.fontPt * 10) / 10) + 'pt"' : '') + '>' +
       head + table + foot + '</div>';
   }
 
-  function print(week) {
+  /*
+   * Два печатных документа строятся одним и тем же окном: различаются набором
+   * галочек, подписью внизу листа и опциями сборки (опции документа всегда
+   * сильнее галочек — например, даты в «Ближайших группах» нужны всегда).
+   */
+  var SIZE_CONTROLS =
+    '<label class="row">размер шрифта <select name="size">' +
+    '<option value="m">обычный</option>' +
+    '<option value="l" selected>крупный</option>' +
+    '<option value="xl">очень крупный</option></select></label>' +
+    '<label class="row"><input type="checkbox" name="fit" checked> уместить на один лист</label>' +
+    '<button type="button" data-logo-pick>Заменить логотип…</button>' +
+    '<button type="button" data-logo-reset hidden>Вернуть стандартный</button>' +
+    '<input type="file" accept="image/*" data-logo-file hidden>';
+
+  var DOCS = {
+    schedule: {
+      modalTitle: 'Печать расписания / сохранение в PDF',
+      sig: '',
+      base: {},
+      footLabel: 'Подпись внизу листа',
+      hint: 'Подпись сохраняется и подставляется в пост для Telegram. ' +
+        'В окне печати выберите принтер «Сохранить как PDF», поля — «по умолчанию», ' +
+        'колонтитулы выключите: тогда лист выйдет ровно таким, как в предпросмотре.',
+      controls:
+        '<label class="row"><input type="checkbox" name="seats" checked> свободные места</label>' +
+        '<label class="row"><input type="checkbox" name="price" checked> стоимость</label>' +
+        '<label class="row"><input type="checkbox" name="master"> мастер</label>' +
+        '<label class="row"><input type="checkbox" name="dates"> даты</label>' +
+        '<label class="row"><input type="checkbox" name="logo" checked> логотип</label>' +
+        '<label class="row"><input type="checkbox" name="qr" checked> QR-коды на запись</label>' +
+        '<label class="row">формат <select name="layout">' +
+        '<option value="portrait1">книжная, 1 лист</option>' +
+        '<option value="landscape2">альбомная, 2 листа: Пн–Чт и Пт–Вс</option>' +
+        '</select></label>' + SIZE_CONTROLS
+    },
+    groups: {
+      modalTitle: 'Печать «Ближайшие группы»',
+      sig: 'groups',
+      /* дата и день недели здесь — главное, поэтому включены всегда */
+      base: { only: 'booked', title: 'Ближайшие группы', dates: true, seats: true },
+      footLabel: 'Подпись внизу листовки (первая строка печатается крупнее)',
+      hint: 'На лист попадают только мастер-классы этой недели, на которые уже есть записи. ' +
+        'В окне печати выберите принтер «Сохранить как PDF», поля — «по умолчанию», ' +
+        'колонтитулы выключите.',
+      controls:
+        '<label class="row"><input type="checkbox" name="price"> стоимость</label>' +
+        '<label class="row"><input type="checkbox" name="master"> мастер</label>' +
+        '<label class="row"><input type="checkbox" name="logo" checked> логотип</label>' +
+        '<label class="row"><input type="checkbox" name="qr" checked> QR-коды на запись</label>' +
+        SIZE_CONTROLS
+    }
+  };
+
+  function print(week) { return openPrint(week, DOCS.schedule); }
+  function groups(week) { return openPrint(week, DOCS.groups); }
+
+  function openPrint(week, doc) {
     if (!week) return;
-    Promise.all([loadSignature(), loadLogo()]).then(function (r) {
+    Promise.all([loadSignature(doc.sig), loadLogo()]).then(function (r) {
       var signature = r[0], logoSrc = r[1];
       UI.modal({
-        title: 'Печать расписания / сохранение в PDF',
+        title: doc.modalTitle,
         wide: true,
         body:
-          '<div class="row small">' +
-          '<label class="row"><input type="checkbox" name="seats" checked> свободные места</label>' +
-          '<label class="row"><input type="checkbox" name="price" checked> стоимость</label>' +
-          '<label class="row"><input type="checkbox" name="master"> мастер</label>' +
-          '<label class="row"><input type="checkbox" name="logo" checked> логотип</label>' +
-          '<label class="row"><input type="checkbox" name="qr" checked> QR-коды на запись</label>' +
-          '<label class="row">формат <select name="layout">' +
-          '<option value="portrait1">книжная, 1 лист</option>' +
-          '<option value="landscape2">альбомная, 2 листа: Пн–Чт и Пт–Вс</option>' +
-          '</select></label>' +
-          '<label class="row">размер шрифта <select name="size">' +
-          '<option value="m">обычный</option>' +
-          '<option value="l" selected>крупный</option>' +
-          '<option value="xl">очень крупный</option></select></label>' +
-          '<label class="row"><input type="checkbox" name="fit" checked> уместить на один лист</label>' +
-          '<button type="button" data-logo-pick>Заменить логотип…</button>' +
-          '<button type="button" data-logo-reset hidden>Вернуть стандартный</button>' +
-          '<input type="file" accept="image/*" data-logo-file hidden>' +
-          '</div>' +
-          UI.textarea('Подпись внизу листа', 'footer', signature, 'Адрес, телефон, сайт') +
-          '<div class="small muted">Подпись сохраняется и подставляется в пост для Telegram. ' +
-          'В окне печати выберите принтер «Сохранить как PDF», поля — «по умолчанию», ' +
-          'колонтитулы выключите: тогда лист выйдет ровно таким, как в предпросмотре.</div>' +
+          '<div class="row small">' + doc.controls + '</div>' +
+          UI.textarea(doc.footLabel, 'footer', signature, 'Адрес, телефон, сайт') +
+          '<div class="small muted">' + doc.hint + '</div>' +
           '<div class="print-preview" data-preview></div>' +
           '<div class="p-fit" data-fit></div>',
         onMount: function (root, api) {
           function opts() {
-            var o = UI.readForm(root);
+            var o = Object.assign(UI.readForm(root), doc.base);
             o.logoSrc = logoSrc;
             return o;
           }
@@ -396,7 +477,7 @@ var ExportWeek = (function () {
             i.addEventListener('change', draw);
           });
           root.querySelector('[name=footer]').addEventListener('change', function (e) {
-            saveSignature(e.target.value);
+            saveSignature(e.target.value, doc.sig);
           });
 
           var fileInput = U.$('[data-logo-file]', root);
@@ -426,7 +507,7 @@ var ExportWeek = (function () {
           {
             text: 'Печать / PDF', cls: 'primary',
             act: function (api) {
-              saveSignature(api.opts().footer);
+              saveSignature(api.opts().footer, doc.sig);
               doPrint(api.printHtml, api.layout);   // печатаем ровно то, что в предпросмотре
               return false;                          // окно оставляем открытым
             }
@@ -585,8 +666,9 @@ var ExportWeek = (function () {
   }
 
   return {
-    print: print, telegram: telegram, telegramText: telegramText, printHtml: printHtml,
-    download: download, defaultSignature: DEFAULT_SIGNATURE, defaultLogo: DEFAULT_LOGO,
+    print: print, groups: groups, telegram: telegram, telegramText: telegramText, printHtml: printHtml,
+    download: download, defaultSignature: DEFAULT_SIGNATURE,
+    defaultGroupsSignature: DEFAULT_GROUPS_SIGNATURE, defaultLogo: DEFAULT_LOGO,
     loadSignature: loadSignature, saveSignature: saveSignature,
     loadLogo: loadLogo, saveLogo: saveLogo,
     fitToPage: fitToPage, measureHeight: measureHeight, measureHeights: measureHeights,

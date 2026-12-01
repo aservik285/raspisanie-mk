@@ -79,6 +79,7 @@ var ScheduleView = (function () {
       '<button data-add class="primary">+ Занятие</button>' +
       '<button data-tg>Пост для Telegram</button>' +
       '<button data-print>Печать / PDF</button>' +
+      '<button data-groups title="Лист с набранными группами этой недели">Ближайшие группы</button>' +
       '<button data-clear class="danger" title="Удалить занятия этой недели">Очистить неделю</button>' +
       '</div>' +
       '<div class="filter-bar no-print">' +
@@ -112,6 +113,9 @@ var ScheduleView = (function () {
     });
     U.$('[data-print]', host).addEventListener('click', function () {
       ExportWeek.print(filteredWeek());
+    });
+    U.$('[data-groups]', host).addEventListener('click', function () {
+      ExportWeek.groups(filteredWeek());
     });
 
     wsFilter = Picker.workshop(U.$('[data-f-ws]', host), {
@@ -180,7 +184,11 @@ var ScheduleView = (function () {
     if (e.note) sub.push(e.note);
     if (e.status === 'cancelled') sub.unshift('ОТМЕНЕНО');
 
-    var html = '<div class="slot' + (e.status === 'cancelled' ? ' cancelled' : '') + '" data-ev="' + e.id + '">' +
+    /* Занятие с записями подсвечено: группа уже набирается — видно без чтения списка */
+    var booked = !it.isComposite && it.taken > 0 && e.status !== 'cancelled';
+
+    var html = '<div class="slot' + (e.status === 'cancelled' ? ' cancelled' : '') +
+      (booked ? ' booked' : '') + '" data-ev="' + e.id + '">' +
       '<div class="slot-time">' + U.esc(U.timeRange(e.time_start, e.time_end)) + '</div>' +
       '<div class="slot-main">' +
       '<div class="slot-title">' + nameHtml(w) + ' ' + seatsBadge(it) + '</div>' +

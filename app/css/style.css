@@ -108,6 +108,8 @@ th{background:#faf8f6; font-weight:600; font-size:13px}
 .slot:last-child{border-bottom:none}
 .slot.cancelled{opacity:.55}
 .slot.cancelled .slot-title{text-decoration:line-through}
+/* занятие с записями: полоса слева и лёгкий фон — группа уже набирается */
+.slot.booked{background:#eef7f8; box-shadow:inset 3px 0 0 #6AB6BD}
 .slot-time{font-variant-numeric:tabular-nums; font-weight:600; min-width:105px}
 .slot-main{flex:1 1 260px; min-width:0}
 .slot-title{font-weight:600}
@@ -273,6 +275,10 @@ label.check input{flex:0 0 auto; margin:2px 0 0}
 .p-seats{color:#4B6D96; font-size:.82em; white-space:nowrap}
 .p-extra{display:block; color:#4B6D96; font-size:.82em}
 .p-off{color:#8c9bb0}
+/* МК с записями: на листе выделены фоном и полосой — сразу видно набранные группы */
+.p-slot.p-booked{background:#E8F5F6; box-shadow:inset .22em 0 0 #6AB6BD; border-radius:3px;
+  padding:.24em .35em .24em .5em}
+.p-slot.p-booked .p-seats{color:#2f7f86; font-weight:600}
 /* Ссылка на лист: кликается в PDF, но выглядит обычным текстом на бумаге */
 .p-link{color:inherit; text-decoration:none}
 
@@ -298,11 +304,26 @@ label.check input{flex:0 0 auto; margin:2px 0 0}
 .p-root.land .p-slot + .p-slot{border-top:1px dotted #dde4ec}
 .p-root.land .p-time{flex:0 0 100%; padding-bottom:.15em}
 .p-root.land .p-body{flex:1 1 0; min-width:0}
+.p-root.land .p-slot.p-booked{padding-left:.5em; padding-right:.35em}
 .p-root.land .p-qr{padding-left:1.2em}
 .p-root.land .p-qr .qr{width:5.6em; height:5.6em}
 .p-next{break-before:page; page-break-before:always}
 .p-foot{margin-top:.7em; padding-top:.4em; border-top:1px solid #6AB6BD;
   text-align:center; color:#052649; font-size:.95em}
+
+/*
+ * Листовка «Ближайшие группы»: занятий на ней немного, поэтому строки просторнее,
+ * QR крупнее, а первая строка подписи («Добро пожаловать!») — приглашением.
+ */
+.p-root.g-root .p-table th{width:10.5em}
+.p-root.g-root .p-slot{padding:.5em 0}
+.p-root.g-root .p-slot + .p-slot{border-top:1px dotted #dde4ec}
+.p-root.g-root .p-time{flex:0 0 7.2em}
+.p-root.g-root .p-qr .qr{width:4.8em; height:4.8em}
+.p-root.g-root .p-seats{font-size:.88em; color:#2f7f86; font-weight:600}
+.g-empty{padding:1.4em 0; text-align:center; color:#4B6D96}
+.g-foot{margin-top:1.1em; padding-top:.6em; line-height:1.5}
+.g-foot::first-line{font-weight:700; font-size:1.25em}
 
 /* Предпросмотр: настоящий лист A4 с полями 10 мм, уменьшенный по ширине окна */
 .p-sheet{background:#fff; border:1px solid var(--line); overflow:hidden; margin:0 auto 10px}
