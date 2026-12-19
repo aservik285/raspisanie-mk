@@ -777,6 +777,57 @@
     return Promise.resolve();
   });
 
+  test('Список на обзвон: раскладка листа', function () {
+    var few = CallList.columns.filter(function (c) {
+      return ['n', 'fio', 'phone', 'created'].indexOf(c.key) !== -1;
+    });
+    var all = CallList.columns;
+    var cfg = {
+      rows: [{
+        fio: 'Петрова Анна', phone: '+7 900 222-33-44', email: 'anna@example.ru',
+        workshop: 'МК по керамике', seats: 2, info: 'Дочь Аня 12 лет',
+        created: '13.12.2026', called: '03.10.2026', note: 'перезвонить в среду'
+      }]
+    };
+
+    var lp = CallList.layout(cfg, few, 'auto');
+    eq('мало столбцов — книжный лист', lp.orient, 'portrait');
+    ok('и крупный кегль', lp.font >= 10);
+
+    var la = CallList.layout(cfg, all, 'auto');
+    eq('все столбцы — лист сам становится альбомным', la.orient, 'landscape');
+    ok('при этом текст не мельче 8 пт', la.font >= 8);
+    ok('всё помещается на лист', la.tight === false);
+
+    var forced = CallList.layout(cfg, all, 'portrait');
+    eq('книжный можно оставить принудительно', forced.orient, 'portrait');
+
+    function total(l) {
+      return l.widths.reduce(function (a, b) { return a + b; }, 0);
+    }
+    ok('ширины колонок в сумме дают ровно лист', Math.abs(total(la) - 100) < 0.5);
+    ok('и при книжном тоже', Math.abs(total(forced) - 100) < 0.5);
+
+    /* Телефон не должен переноситься: колонке отдают ровно его ширину */
+    var iPhone = all.map(function (c) { return c.key; }).indexOf('phone');
+    var sheetEm = 277 * 72 / 25.4 / la.font;           // ширина альбомного листа в em
+    var phoneEm = la.widths[iPhone] / 100 * sheetEm;
+    ok('телефон влезает в свою графу целиком',
+      phoneEm >= CallList.textEm('+7 900 222-33-44') + 0.9);
+
+    var iN = all.map(function (c) { return c.key; }).indexOf('n');
+    var iInfo = all.map(function (c) { return c.key; }).indexOf('info');
+    ok('под номер места меньше, чем под пожелания', la.widths[iN] < la.widths[iInfo]);
+
+    var html = CallList.sheetHtml(cfg, all, la);
+    has('ширины уехали в colgroup', html, '<colgroup><col style="width:');
+    has('кегль задан на таблице', html, 'style="font-size:' + la.font + 'pt"');
+    has('альбомный лист помечен классом', html, 'l-root l-land');
+    eq('страница печати — альбомная', la.page, 'A4 landscape');
+    has('подпись под листом понятна', CallList.layoutName(la), 'альбомный лист, кегль');
+    return Promise.resolve();
+  });
+
   /* ---------------- Запуск ---------------- */
 
   tests.reduce(function (p, t) {

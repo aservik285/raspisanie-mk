@@ -1114,6 +1114,18 @@
       return wait(200);
     }).then(function () {
       ok('e-mail добавляется столбцом', mq('.l-table').textContent.indexOf('E-mail') !== -1);
+      ok('ширины колонок рассчитаны', !!mq('.l-table colgroup col'));
+      ok('кегль подобран', /font-size:\s*\d/.test(mq('.l-table').getAttribute('style') || ''));
+      ok('под выбором листа написано, что получилось',
+        /лист, кегль/.test(mq('[data-lay]').textContent), mq('[data-lay]').textContent);
+      var sel = mq('[name=orient]');
+      sel.value = 'landscape';
+      sel.dispatchEvent(new Event('change'));
+      return wait(200);
+    }).then(function () {
+      ok('альбомный лист включается вручную', !!mq('.l-root.l-land'));
+      ok('и предпросмотр стал шире', (mq('.p-sheet-inner').getAttribute('style') || '')
+        .indexOf('277mm') !== -1);
       return closeModal();
     });
   });
