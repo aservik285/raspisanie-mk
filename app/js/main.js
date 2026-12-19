@@ -13,6 +13,7 @@
 
   var VIEWS = {
     schedule: ScheduleView,
+    planning: PlanningView,
     template: TemplateView,
     workshops: WorkshopsView,
     masters: MastersView,

@@ -231,6 +231,7 @@
       template_slots: [{ id: 't1', workshop_id: 'w1' }],
       events: [{ id: 'e1', workshop_id: 'w1' }],
       bookings: [{ id: 'b1', event_id: 'e1', client_id: 'c1' }],
+      requests: [{ id: 'r1', client_id: 'c1', workshop_id: 'w1', status: 'open' }],
       settings: []
     };
     return SupabaseStore.restore(backup).then(function () {
@@ -241,10 +242,12 @@
 
       eq('сначала чистим от зависимых к основным',
         deletes.join(','),
-        'settings,bookings,events,template_slots,clients,workshop_parts,workshops,masters');
+        'settings,requests,bookings,events,template_slots,clients,workshop_parts,workshops,masters');
       eq('затем заливаем от основных к зависимым',
         inserts.join(','),
-        'masters,workshops,clients,template_slots,events,bookings');
+        'masters,workshops,clients,template_slots,events,bookings,requests');
+      ok('заявки заливаются после клиентов, МК и занятий',
+        inserts.indexOf('requests') > inserts.indexOf('events'));
       ok('пустые таблицы не заливаются', inserts.indexOf('workshop_parts') === -1);
     });
   });

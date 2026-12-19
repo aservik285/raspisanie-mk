@@ -35,13 +35,16 @@
 <script src="../app/js/ui.js"></script>
 <script src="../app/js/pickers.js"></script>
 <script src="../app/js/view-schedule.js"></script>
+<script src="../app/js/view-planning.js"></script>
 <script src="../app/js/view-template.js"></script>
 <script src="../app/js/view-workshops.js"></script>
 <script src="../app/js/view-masters.js"></script>
 <script src="../app/js/view-clients.js"></script>
 <script src="../app/js/view-data.js"></script>
 <script src="../app/js/qr.js"></script>
+<script src="../app/js/printer.js"></script>
 <script src="../app/js/export-week.js"></script>
+<script src="../app/js/export-list.js"></script>
 <script>
 /* Проверяем, что экраны и модальные окна собираются и реагируют на клики.
    Работает на отдельном ключе localStorage. */
@@ -1009,6 +1012,244 @@
     }).then(function () {
       ok('экран данных открылся', stage.innerHTML.indexOf('Резервная копия') !== -1);
       ok('видно хранилище', stage.innerHTML.indexOf('localStorage') !== -1);
+    });
+  });
+
+  /* ---------------- Планирование МК ---------------- */
+
+  /* Выбор первого подходящего пункта в поле с поиском (МК, клиент) */
+  function pickItem(sel, query) {
+    var inp = mq(sel + ' input');
+    if (!inp) return Promise.reject(new Error('нет поля ' + sel));
+    inp.value = query;
+    inp.dispatchEvent(new Event('input'));
+    return wait(80).then(function () {
+      var item = mq(sel + ' .picker-item[data-id]');
+      if (!item) throw new Error('в списке ' + sel + ' нет пункта для «' + query + '»');
+      item.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      return wait(80);
+    });
+  }
+
+  function topModal() {
+    var all = document.querySelectorAll('#modal-root .modal-back');
+    return all.length ? all[all.length - 1] : null;
+  }
+
+  step('Экран «Планирование МК» открывается пустым', function () {
+    return PlanningView.render(stage).then(function () {
+      ok('заголовок на месте', stage.innerHTML.indexOf('Планирование МК') !== -1);
+      ok('есть кнопка новой заявки', !!btnByText(stage, '+ Заявка'));
+      ok('есть кнопка списка на обзвон', !!btnByText(stage, 'Список на обзвон'));
+      ok('есть отбор по МК', !!stage.querySelector('[data-f-ws]'));
+      ok('есть отбор по давности', !!stage.querySelector('[data-f-age]'));
+      ok('есть галочка «только срочные»', !!stage.querySelector('[data-f-urgent]'));
+      ok('пока заявок нет — подсказка', stage.textContent.indexOf('Заявок пока нет') !== -1);
+    });
+  });
+
+  step('Заявка заводится через форму', function () {
+    btnByText(stage, '+ Заявка').click();
+    return wait(300).then(function () {
+      ok('окно заявки открыто', !!modal());
+      ok('есть поиск клиента', !!mq('[data-cl] input'));
+      ok('есть поиск МК', !!mq('[data-ws] input'));
+      ok('есть количество мест', !!mq('[name=seats]'));
+      ok('есть галочка срочности', !!mq('[name=urgent]'));
+      return pickItem('[data-cl]', 'Сидорова');
+    }).then(function () {
+      return pickItem('[data-ws]', 'керамике');
+    }).then(function () {
+      mq('[name=seats]').value = '2';
+      mq('[name=info]').value = 'только по выходным';
+      btnByText(modal().querySelector('.modal-foot'), 'Сохранить').click();
+      return wait(500);
+    }).then(function () {
+      eq('окно закрылось', document.querySelectorAll('#modal-root .modal-back').length, 0);
+      eq('появилась одна группа по МК', stage.querySelectorAll('.plan-group').length, 1);
+      ok('в группе название МК', stage.textContent.indexOf('МК по керамике') !== -1);
+      ok('видно пожелание клиента', stage.textContent.indexOf('только по выходным') !== -1);
+      ok('видно, скольких не хватает', stage.textContent.indexOf('нужно ещё 4') !== -1,
+        stage.querySelector('.plan-head').textContent);
+    });
+  });
+
+  step('Набранная группа видна сразу', function () {
+    var cer = null;
+    return DB.workshops.all().then(function (ws) {
+      cer = ws.filter(function (w) { return w.name === 'МК по керамике'; })[0];
+      return DB.clients.save({ fio: 'Кузнецова Мария', phone: '+7 900 000-00-02' });
+    }).then(function (c) {
+      return DB.requests.save({ client_id: c.id, workshop_id: cer.id, seats: 2 });
+    }).then(function () {
+      return DB.clients.save({ fio: 'Орлова Нина', phone: '+7 900 000-00-03' });
+    }).then(function (c) {
+      return DB.requests.save({ client_id: c.id, workshop_id: cer.id, seats: 2 });
+    }).then(function () {
+      return PlanningView.reload();
+    }).then(function () {
+      eq('заявок в группе', stage.querySelectorAll('.plan-row').length, 3);
+      ok('группа помечена набранной', !!stage.querySelector('.plan-group.ready'));
+      ok('написано, что группа набрана',
+        stage.textContent.indexOf('группа набрана: 6 из 6') !== -1,
+        stage.querySelector('.plan-head').textContent);
+    });
+  });
+
+  step('Список на обзвон из планирования', function () {
+    stage.querySelector('.plan-head button[data-act=call]').click();
+    return wait(500).then(function () {
+      ok('окно списка открыто', !!modal());
+      ok('построен лист со списком', !!mq('.l-table'));
+      eq('строк в списке', mall('.l-table tbody tr').length, 3);
+      ok('логотип на листе', !!mq('.l-root img.p-logo'));
+      ok('есть выгрузка в CSV', !!mq('[data-csv]'));
+      ok('есть выгрузка в XLS', !!mq('[data-xls]'));
+      ok('есть копирование телефонов', !!mq('[data-copy-phones]'));
+      ok('есть копирование e-mail', !!mq('[data-copy-mails]'));
+      ok('есть пустая графа «Отметка»', !!mq('.l-c-mark'));
+      var cb = mq('[name=c_email]');
+      cb.checked = true;
+      cb.dispatchEvent(new Event('change'));
+      return wait(200);
+    }).then(function () {
+      ok('e-mail добавляется столбцом', mq('.l-table').textContent.indexOf('E-mail') !== -1);
+      return closeModal();
+    });
+  });
+
+  step('Заявка на свободное время создаёт занятие и уходит в расписание', function () {
+    btnByText(stage.querySelector('.plan-row'), 'Записать').click();
+    return wait(400).then(function () {
+      ok('окно записи открыто', !!modal());
+      ok('видно клиента и МК', modal().textContent.indexOf('МК по керамике') !== -1);
+      mq('[name=date]').value = U.addDays(MON, 1);      // вторник — выходной, занятий нет
+      mq('[name=time_start]').value = '11:00';
+      mq('[name=time_end]').value = '13:00';
+      btnByText(modal().querySelector('.modal-foot'), 'Записать').click();
+      return wait(500);
+    }).then(function () {
+      var top = topModal();
+      ok('программа предложила создать занятие',
+        !!top && top.textContent.indexOf('в расписании не стоит') !== -1,
+        top ? top.textContent.slice(0, 140) : 'окна нет');
+      btnByText(top.querySelector('.modal-foot'), 'Создать и записать').click();
+      return wait(700);
+    }).then(function () {
+      eq('все окна закрылись', document.querySelectorAll('#modal-root .modal-back').length, 0);
+      eq('в планировании осталось две заявки', stage.querySelectorAll('.plan-row').length, 2);
+      return DB.loadWeek(MON);
+    }).then(function (week) {
+      eq('во вторник появилось занятие', week.days[1].events.length, 1);
+      eq('МК занятия', week.days[1].events[0].workshop.name, 'МК по керамике');
+      eq('на занятии есть запись', week.days[1].events[0].bookings.length, 1);
+      eq('мест занято', week.days[1].events[0].taken, 2);
+    });
+  });
+
+  step('Занятое время: программа говорит, чем именно, и не даёт двигать занятие с записями', function () {
+    btnByText(stage.querySelector('.plan-row'), 'Записать').click();
+    return wait(400).then(function () {
+      mq('[name=date]').value = MON;
+      mq('[name=time_start]').value = '13:30';          // внутри «Свободной мастерской» 13:00–15:00
+      mq('[name=time_end]').value = '14:30';
+      btnByText(modal().querySelector('.modal-foot'), 'Записать').click();
+      return wait(600);
+    }).then(function () {
+      var top = topModal();
+      var text = top ? top.textContent : '';
+      ok('сказано, что время занято', text.indexOf('уже стоит') !== -1, text.slice(0, 140));
+      ok('назван мешающий МК', text.indexOf('Свободная мастерская') !== -1);
+      ok('сказано, что переносить нельзя', text.indexOf('переносить нельзя') !== -1);
+      ok('кнопки переноса нет — на занятии есть записи',
+        !btnByText(top.querySelector('.modal-foot'), 'Перенести'));
+      btnByText(top.querySelector('.modal-foot'), 'Выбрать другое время').click();
+      return wait(400);
+    }).then(function () {
+      ok('окно записи осталось открытым — можно указать другое время', !!modal());
+      return closeModal();
+    }).then(function () {
+      return PlanningView.reload();
+    }).then(function () {
+      eq('заявка никуда не делась', stage.querySelectorAll('.plan-row').length, 2);
+    });
+  });
+
+  step('Не записали: заявка помечается срочной', function () {
+    btnByText(stage.querySelector('.plan-row'), 'Не записали').click();
+    return wait(350).then(function () {
+      ok('окно открыто', !!modal());
+      mq('[name=note]').value = 'перезвонить после 20-го';
+      btnByText(modal().querySelector('.modal-foot'), 'Отметить срочной').click();
+      return wait(500);
+    }).then(function () {
+      ok('заявка выделена как срочная', !!stage.querySelector('.plan-row.urgent'));
+      ok('срочная поднялась наверх',
+        stage.querySelectorAll('.plan-row')[0].className.indexOf('urgent') !== -1);
+      ok('итог обзвона виден в строке', stage.textContent.indexOf('перезвонить после 20-го') !== -1);
+      var cb = stage.querySelector('[data-f-urgent]');
+      cb.checked = true;
+      cb.dispatchEvent(new Event('change'));
+      return wait(200);
+    }).then(function () {
+      eq('отбор «только срочные» оставил одну заявку', stage.querySelectorAll('.plan-row').length, 1);
+      var cb = stage.querySelector('[data-f-urgent]');
+      cb.checked = false;
+      cb.dispatchEvent(new Event('change'));
+      return wait(200);
+    }).then(function () {
+      eq('отбор снимается', stage.querySelectorAll('.plan-row').length, 2);
+    });
+  });
+
+  step('Клиенты: отбор по МК, группировка и список на рассылку', function () {
+    var age = null;
+    return ClientsView.render(stage).then(function () {
+      /* от прошлого шага в поиске остался телефон — отбор экрана запоминается */
+      ok('отбор экрана сохраняется между заходами', stage.querySelector('[data-q]').value !== '');
+      var q = stage.querySelector('[data-q]');
+      q.value = '';
+      q.dispatchEvent(new Event('input'));
+      return wait(200);
+    }).then(function () {
+      ok('есть отбор по МК', !!stage.querySelector('[data-f-ws]'));
+      ok('есть отбор по давности записи', !!stage.querySelector('[data-f-age]'));
+      ok('есть переключатель вида', !!stage.querySelector('[data-f-group]'));
+      ok('есть столбец заявок', stage.innerHTML.indexOf('>Заявки<') !== -1);
+      ok('есть галочки отбора', stage.querySelectorAll('input[data-pick]').length >= 3);
+      ok('видно срочную заявку', stage.innerHTML.indexOf('срочно') !== -1);
+
+      var g = stage.querySelector('[data-f-group]');
+      g.value = 'ws';
+      g.dispatchEvent(new Event('change'));
+      return wait(250);
+    }).then(function () {
+      ok('клиенты сгруппированы по МК', stage.querySelectorAll('.cl-group').length >= 1);
+      ok('у группы своя кнопка списка', !!stage.querySelector('[data-act-ws]'));
+      var g = stage.querySelector('[data-f-group]');
+      g.value = 'list';
+      g.dispatchEvent(new Event('change'));
+      return wait(200);
+    }).then(function () {
+      age = stage.querySelector('[data-f-age]');
+      age.value = 'never';
+      age.dispatchEvent(new Event('change'));
+      return wait(200);
+    }).then(function () {
+      ok('у всех клиентов есть записи или заявки',
+        stage.textContent.indexOf('Список пуст') !== -1);
+      age.value = '';
+      age.dispatchEvent(new Event('change'));
+      return wait(200);
+    }).then(function () {
+      btnByText(stage, 'Список на обзвон и рассылку').click();
+      return wait(600);
+    }).then(function () {
+      ok('окно списка открылось', !!mq('.l-table'));
+      ok('столбец переименован под клиентов',
+        mq('.l-table').textContent.indexOf('Последняя запись') !== -1);
+      ok('в списке все показанные клиенты', mall('.l-table tbody tr').length >= 3);
+      return closeModal();
     });
   });
 

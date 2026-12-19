@@ -4,7 +4,7 @@ var DataView = (function () {
   var TITLES = {
     masters: 'Мастера', workshops: 'Мастер-классы', workshop_parts: 'Состав составных МК',
     clients: 'Клиенты', template_slots: 'Шаблон недели', events: 'Занятия в расписании',
-    bookings: 'Записи клиентов', settings: 'Настройки'
+    bookings: 'Записи клиентов', requests: 'Заявки (планирование МК)', settings: 'Настройки'
   };
 
   function render(host) {

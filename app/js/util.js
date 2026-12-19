@@ -70,6 +70,31 @@ var U = (function () {
     return left + ' – ' + b.getDate() + ' ' + MONTH_GEN[b.getMonth()] + ' ' + b.getFullYear();
   }
 
+  /*
+   * Отметка времени из базы ('2026-12-18T10:22:28.981Z') -> дата 'YYYY-MM-DD'.
+   * Пустая строка, если даты нет или она в неизвестном виде.
+   */
+  function dayOf(ts) {
+    var s = String(ts || '').slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+  }
+
+  /* Сколько дней прошло с этой даты. null, если даты нет */
+  function daysSince(ts) {
+    var d = dayOf(ts);
+    if (!d) return null;
+    return Math.round((fromISO(today()) - fromISO(d)) / 86400000);
+  }
+
+  /* «сегодня», «вчера», «17 дней назад» — для списков заявок и записей */
+  function agoText(ts) {
+    var n = daysSince(ts);
+    if (n === null) return '';
+    if (n <= 0) return 'сегодня';
+    if (n === 1) return 'вчера';
+    return n + ' ' + plural(n, 'день', 'дня', 'дней') + ' назад';
+  }
+
   function wdFull(n) { return WD_FULL[n - 1]; }
   function wdShort(n) { return WD_SHORT[n - 1]; }
 
@@ -168,6 +193,7 @@ var U = (function () {
     uid: uid, toISO: toISO, fromISO: fromISO, today: today, addDays: addDays,
     weekday: weekday, weekStart: weekStart, weekDates: weekDates,
     fmtDate: fmtDate, fmtDayMonth: fmtDayMonth, fmtLong: fmtLong, weekTitle: weekTitle,
+    dayOf: dayOf, daysSince: daysSince, agoText: agoText,
     wdFull: wdFull, wdShort: wdShort, timeToMin: timeToMin, normTime: normTime, timeRange: timeRange,
     esc: esc, normKey: normKey, normPhone: normPhone, normUrl: normUrl, href: href,
     plural: plural, money: money, $: $, $$: $$, on: on, sortBy: sortBy, pad: pad

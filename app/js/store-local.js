@@ -12,7 +12,7 @@ var LocalStore = (function () {
   /* Ключ можно подменить до загрузки скриптов (window.SCHEDULEMK_KEY) — так работают автотесты */
   var KEY = window.SCHEDULEMK_KEY || 'schedulemk.v1';
   var TABLES = ['masters', 'workshops', 'workshop_parts', 'clients',
-    'template_slots', 'events', 'bookings', 'settings'];
+    'template_slots', 'events', 'bookings', 'requests', 'settings'];
   var cache = null;
 
   function blank() {

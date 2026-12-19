@@ -26,7 +26,9 @@
 <script src="../app/js/db.js"></script>
 <script src="../app/js/seed.js"></script>
 <script src="../app/js/qr.js"></script>
+<script src="../app/js/printer.js"></script>
 <script src="../app/js/export-week.js"></script>
+<script src="../app/js/export-list.js"></script>
 <script>
 /* Тесты работают на отдельном ключе localStorage и не трогают рабочие данные. */
 (function () {
@@ -484,7 +486,11 @@
   });
 
   test('Лист «Ближайшие группы»: только набранные группы', function () {
-    return DB.loadWeek(MON).then(function (week) {
+    /* набранная группа этой недели — «МК по макраме»; даём ему ссылку, чтобы проверить и QR */
+    return DB.workshops.save({
+      id: ctx.macrame.id, name: ctx.macrame.name, seats: ctx.macrame.seats,
+      url: 'https://marmiha.ru/makrame'
+    }).then(function () { return DB.loadWeek(MON); }).then(function (week) {
       var html = ExportWeek.printHtml(week, {
         only: 'booked', title: 'Ближайшие группы', dates: true, seats: true,
         logoSrc: 'app/img/logo-kit.jpg',
@@ -576,6 +582,199 @@
     return fails('удаление клиента с записями', DB.clients.remove(ctx.client1.id), 'записи')
       .then(function () { return fails('удаление МК из расписания', DB.workshops.remove(ctx.macrame.id), 'расписании'); })
       .then(function () { return fails('удаление МК из шаблона', DB.workshops.remove(ctx.ws['Свободная мастерская'].id), 'шаблоне'); });
+  });
+
+  /* ---------------- Планирование МК ---------------- */
+
+  test('Заявки планирования: создание и контроль дублей', function () {
+    var cer = ctx.ws['МК по керамике'].id;
+    return DB.requests.save({
+      client_id: ctx.client1.id, workshop_id: cer, seats: 2, info: 'только по выходным'
+    }).then(function (row) {
+      ctx.req1 = row;
+      eq('заявка открыта', row.status, 'open');
+      eq('мест в заявке', row.seats, 2);
+      eq('срочность по умолчанию снята', row.urgent, false);
+      return fails('повтор заявки того же клиента на тот же МК',
+        DB.requests.save({ client_id: ctx.client1.id, workshop_id: cer }), 'уже есть');
+    }).then(function () {
+      return fails('заявка без МК', DB.requests.save({ client_id: ctx.client1.id }), 'выберите мк');
+    }).then(function () {
+      return fails('заявка без клиента', DB.requests.save({ workshop_id: cer }), 'выберите клиента');
+    }).then(function () {
+      return DB.requests.save({ client_id: ctx.client2.id, workshop_id: cer, seats: 4 });
+    }).then(function (row) { ctx.req2 = row; });
+  });
+
+  test('Доска планирования: группы по МК и признак набранной группы', function () {
+    return DB.planningBoard().then(function (b) {
+      eq('всего открытых заявок', b.total, 2);
+      eq('групп по МК', b.groups.length, 1);
+      var g = b.groups[0];
+      eq('группа — МК по керамике', g.workshop.name, 'МК по керамике');
+      eq('мест набрано по заявкам', g.seats, 6);
+      eq('мест в карточке МК', g.capacity, 6);
+      eq('группа набрана', g.ready, true);
+      eq('добирать никого не нужно', g.need, 0);
+      return DB.requests.markRetry(ctx.req2.id, 'перезвонить вечером');
+    }).then(function () {
+      return DB.planningBoard();
+    }).then(function (b) {
+      eq('срочных заявок', b.urgent, 1);
+      eq('срочная поднялась наверх списка', b.groups[0].items[0].req.id, ctx.req2.id);
+      has('итог обзвона сохранён', b.groups[0].items[0].req.call_note, 'перезвонить');
+      eq('дата обзвона проставлена', b.groups[0].items[0].req.called_at, U.today());
+      return DB.requests.clearUrgent(ctx.req2.id);
+    }).then(function () {
+      return DB.planningBoard();
+    }).then(function (b) {
+      eq('срочность снимается', b.urgent, 0);
+    });
+  });
+
+  test('Разбор времени: свободно, занято этим же МК, занято другим', function () {
+    var cer = ctx.ws['МК по керамике'].id;
+    var tue = U.addDays(MON, 1);              // вторник — выходной, занятий нет
+    return DB.planSlot(cer, tue, '11:00', '13:00').then(function (res) {
+      eq('на свободное время предлагается создать занятие', res.kind, 'create');
+      return DB.planSlot(ctx.macrame.id, MON, '17:30', '20:00');
+    }).then(function (res) {
+      eq('занятие этого МК уже стоит', res.kind, 'exists');
+      ok('вернулось само занятие', !!res.event && res.event.time_start === '17:30');
+      return DB.planSlot(cer, MON, '18:00', '19:00');
+    }).then(function (res) {
+      eq('время занято другим МК', res.kind, 'conflict');
+      eq('мешает одно занятие', res.others.length, 1);
+      eq('видно, какой МК мешает', res.others[0].name, 'МК по макраме');
+      eq('на нём есть записи', res.others[0].taken, 6);
+      eq('переносить его нельзя', res.others[0].movable, false);
+      /* край интервала: 20:00–21:00 начинается ровно там, где прошлое кончилось */
+      return DB.planSlot(cer, MON, '20:00', '21:00');
+    }).then(function (res) {
+      eq('встык с предыдущим занятием — не конфликт', res.kind, 'create');
+    });
+  });
+
+  test('Заявка превращается в запись и уходит из планирования', function () {
+    var cer = ctx.ws['МК по керамике'].id;
+    var tue = U.addDays(MON, 1);
+    return DB.events.save({
+      date: tue, time_start: '11:00', time_end: '13:00', workshop_id: cer
+    }).then(function (ev) {
+      ctx.cerEvent = ev;
+      return DB.planSlot(cer, tue, '11:00', '13:00');
+    }).then(function (res) {
+      eq('теперь занятие на месте', res.kind, 'exists');
+      return DB.bookRequest(ctx.req1.id, ctx.cerEvent.id);
+    }).then(function () {
+      return Promise.all([DB.requests.open(), DB.loadWeek(MON)]);
+    }).then(function (r) {
+      eq('в планировании осталась одна заявка', r[0].length, 1);
+      var it = findEvent(r[1], U.addDays(MON, 1), '11:00');
+      eq('запись появилась в расписании', it.bookings.length, 1);
+      eq('мест занято', it.taken, 2);
+      eq('пожелания из заявки перешли в запись', it.bookings[0].info, 'только по выходным');
+      return DB.requests.get(ctx.req1.id);
+    }).then(function (req) {
+      eq('заявка закрыта', req.status, 'booked');
+      eq('заявка помнит занятие', req.event_id, ctx.cerEvent.id);
+      return fails('повторно записать ту же заявку нельзя',
+        DB.bookRequest(ctx.req1.id, ctx.cerEvent.id), 'уже обработана');
+    });
+  });
+
+  test('Мешающее занятие двигается, только если на нём нет записей', function () {
+    var tue = U.addDays(MON, 1);
+    return fails('перенос занятия с записями',
+      DB.moveBlocking(ctx.authorEvent, tue, '09:00', '10:00'), 'записаны клиенты')
+      .then(function () {
+        return DB.planSlot(ctx.ws['МК по бисеру'].id, tue, '12:00', '14:00');
+      })
+      .then(function (res) {
+        eq('керамика во вторник мешает', res.kind, 'conflict');
+        eq('на ней уже есть запись', res.others[0].taken, 2);
+        eq('значит, переносить нельзя', res.others[0].movable, false);
+        return DB.events.save({
+          date: tue, time_start: '16:00', time_end: '17:00',
+          workshop_id: ctx.ws['МК по бисеру'].id
+        });
+      })
+      .then(function (ev) {
+        ctx.freeEvent = ev;
+        return DB.planSlot(ctx.ws['МК по гипсу или интерьерной композиции'].id, tue, '16:00', '17:00');
+      })
+      .then(function (res) {
+        eq('занятие без записей тоже мешает', res.kind, 'conflict');
+        eq('но его можно подвинуть', res.others[0].movable, true);
+        return DB.moveBlocking(ctx.freeEvent.id, tue, '18:00', '19:00');
+      })
+      .then(function () { return DB.events.get(ctx.freeEvent.id); })
+      .then(function (ev) { eq('занятие без записей перенеслось', ev.time_start, '18:00'); });
+  });
+
+  test('Заявки защищают клиента и МК от удаления', function () {
+    return DB.workshops.save({ name: 'МК на пробу', seats: 4 }).then(function (w) {
+      ctx.probe = w;
+      return DB.clients.save({ fio: 'Сидорова Ольга', phone: '+7 900 777-88-99' });
+    }).then(function (c) {
+      ctx.client3 = c;
+      return DB.requests.save({ client_id: c.id, workshop_id: ctx.probe.id });
+    }).then(function (req) {
+      ctx.req3 = req;
+      return fails('удаление клиента с заявкой', DB.clients.remove(ctx.client3.id), 'заявки');
+    }).then(function () {
+      return fails('удаление МК с заявками', DB.workshops.remove(ctx.probe.id), 'заявки');
+    }).then(function () {
+      return DB.requests.remove(ctx.req3.id);
+    }).then(function () {
+      return DB.clients.remove(ctx.client3.id);
+    }).then(function () {
+      return DB.clients.all();
+    }).then(function (cs) {
+      log('без заявок клиент удаляется',
+        cs.filter(function (c) { return c.fio === 'Сидорова Ольга'; }).length === 0);
+    });
+  });
+
+  /* ---------------- Списки на обзвон и рассылку ---------------- */
+
+  test('Список на обзвон: лист, CSV и XLS', function () {
+    var cols = CallList.columns.filter(function (c) { return c.always || c.def; });
+    var cfg = {
+      title: 'Список на обзвон', subtitle: 'МК по керамике',
+      rows: [{
+        fio: 'Петрова "Анна"', phone: '+7 900 222-33-44', email: 'a@b.ru',
+        workshop: 'МК по керамике', seats: 2, info: 'строка\nвторая',
+        created: '05.10.2026', called: '', note: '', urgent: true
+      }]
+    };
+
+    var csv = CallList.csvText(cfg, cols);
+    ok('CSV начинается с метки UTF-8 — Excel не покажет кракозябры', csv.charCodeAt(0) === 0xFEFF);
+    has('разделитель — точка с запятой', csv, '"№";"Клиент"');
+    has('кавычки внутри текста удвоены', csv, '""Анна""');
+    log('перевод строки внутри ячейки убран', csv.indexOf('строка вторая') !== -1);
+
+    var xls = CallList.xlsText(cfg, cols);
+    has('XLS — таблица Excel 2003', xls, '<?mso-application progid="Excel.Sheet"?>');
+    has('лист назван по МК', xls, 'ss:Name="МК по керамике"');
+    has('число записано числом', xls, '<Data ss:Type="Number">2</Data>');
+    has('перевод строки сохранён как символ', xls, '&#10;');
+
+    var sheet = CallList.sheetHtml(cfg, cols);
+    has('на листе заголовок', sheet, 'Список на обзвон');
+    has('на листе МК и количество', sheet, 'МК по керамике · 1 запись');
+    has('срочная строка выделена', sheet, 'l-urgent');
+    has('есть пустая графа для отметки', sheet, 'l-c-mark');
+
+    var renamed = CallList.csvText(Object.assign({}, cfg, {
+      titles: { created: 'Последняя запись' }
+    }), cols);
+    has('заголовок столбца можно переназвать', renamed, '"Последняя запись"');
+
+    eq('имя файла латиницей', CallList.fileBase({ subtitle: 'МК по керамике' }),
+      'spisok-mk-po-keramike-' + U.today());
+    return Promise.resolve();
   });
 
   /* ---------------- Запуск ---------------- */

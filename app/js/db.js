@@ -164,11 +164,13 @@ var DB = (function () {
       return Promise.all([
         s().list('events', { workshop_id: id }),
         s().list('template_slots', { workshop_id: id }),
-        s().list('workshop_parts', { child_id: id })
+        s().list('workshop_parts', { child_id: id }),
+        s().list('requests', { workshop_id: id })
       ]).then(function (res) {
         if (res[0].length) throw new Error('МК стоит в расписании (' + res[0].length + ' зан.). Удалите занятия или пометьте МК архивным.');
         if (res[1].length) throw new Error('МК стоит в шаблоне недели. Сначала уберите его из шаблона.');
         if (res[2].length) throw new Error('МК входит в составной МК. Сначала уберите его из состава.');
+        if (res[3].length) throw new Error('На МК есть заявки в планировании (' + res[3].length + '). Сначала разберите их.');
         return s().removeWhere('workshop_parts', { composite_id: id })
           .then(function () { return s().remove('workshops', id); });
       });
@@ -215,8 +217,12 @@ var DB = (function () {
     },
 
     remove: function (id) {
-      return s().list('bookings', { client_id: id }).then(function (bs) {
-        if (bs.length) throw new Error('У клиента есть записи на МК (' + bs.length + '). Сначала удалите записи.');
+      return Promise.all([
+        s().list('bookings', { client_id: id }),
+        s().list('requests', { client_id: id })
+      ]).then(function (r) {
+        if (r[0].length) throw new Error('У клиента есть записи на МК (' + r[0].length + '). Сначала удалите записи.');
+        if (r[1].length) throw new Error('У клиента есть заявки в планировании (' + r[1].length + '). Сначала удалите заявки.');
         return s().remove('clients', id);
       });
     },
@@ -398,6 +404,210 @@ var DB = (function () {
 
     remove: function (id) { return s().remove('bookings', id); }
   };
+
+  /* ======================= Заявки (планирование МК) ======================= */
+
+  /*
+   * Заявка — клиент хочет на МК, но дата ещё не выбрана: либо он сам её не знает,
+   * либо МК ещё не стоит в расписании. Заявка живёт на экране «Планирование МК»,
+   * пока её не превратят в запись на конкретное занятие — тогда status = 'booked',
+   * заявка уходит из планирования и остаётся в истории клиента.
+   */
+  var OPEN = 'open';
+
+  var requests = {
+    all: function (opts) {
+      opts = opts || {};
+      var where = {};
+      if (opts.status) where.status = opts.status;
+      return s().list('requests', where).then(function (rows) {
+        return rows.sort(U.sortBy('created_at'));
+      });
+    },
+    open: function () { return requests.all({ status: OPEN }); },
+    get: function (id) { return id ? s().get('requests', id) : Promise.resolve(null); },
+    forClient: function (clientId) { return s().list('requests', { client_id: clientId }); },
+    forWorkshop: function (workshopId) { return s().list('requests', { workshop_id: workshopId }); },
+
+    save: function (data) {
+      var row = {
+        client_id: data.client_id || null,
+        workshop_id: data.workshop_id || null,
+        seats: Math.max(1, parseInt(data.seats, 10) || 1),
+        info: String(data.info || '').trim(),
+        urgent: !!data.urgent,
+        status: data.status || OPEN,
+        called_at: data.called_at || '',
+        call_note: String(data.call_note || '').trim(),
+        event_id: data.event_id || null
+      };
+      if (!row.client_id) return Promise.reject(new Error('Выберите клиента'));
+      if (!row.workshop_id) return Promise.reject(new Error('Выберите МК'));
+      /* на один МК у клиента одна открытая заявка — иначе в обзвоне он задвоится */
+      return s().list('requests', { client_id: row.client_id, workshop_id: row.workshop_id })
+        .then(function (rows) {
+          var dup = rows.filter(function (q) {
+            return q.id !== data.id && q.status === OPEN;
+          })[0];
+          if (dup && row.status === OPEN) {
+            throw new Error('Заявка этого клиента на этот МК уже есть в планировании');
+          }
+          return data.id ? s().update('requests', data.id, row) : s().insert('requests', row);
+        });
+    },
+
+    /* Обзвонили, но записать не удалось: заявка остаётся и помечается срочной */
+    markRetry: function (id, note) {
+      return s().update('requests', id, {
+        urgent: true, called_at: U.today(),
+        call_note: note === undefined || note === null ? '' : String(note).trim()
+      });
+    },
+    clearUrgent: function (id) { return s().update('requests', id, { urgent: false }); },
+    setUrgent: function (id, on) { return s().update('requests', id, { urgent: !!on }); },
+
+    remove: function (id) { return s().remove('requests', id); }
+  };
+
+  /* ======================= Планирование: заявка -> занятие ======================= */
+
+  /* Занятия этой даты, пересекающиеся по времени с интервалом [start, end) */
+  function overlapping(date, timeStart, timeEnd) {
+    var a1 = U.timeToMin(timeStart);
+    var a2 = timeEnd ? U.timeToMin(timeEnd) : a1 + 1;   // без окончания считаем засечкой
+    return s().list('events', { date: date }).then(function (evs) {
+      return evs.filter(function (e) {
+        if (e.status === 'cancelled') return false;     // отменённое занятие место не занимает
+        var b1 = U.timeToMin(e.time_start);
+        var b2 = e.time_end ? U.timeToMin(e.time_end) : b1 + 1;
+        return a1 < b2 && b1 < a2;
+      }).sort(U.sortBy('time_start'));
+    });
+  }
+
+  /*
+   * Что будет, если поставить МК на эту дату и время:
+   *   { kind: 'exists',   event }   — занятие с этим МК уже стоит, можно записывать;
+   *   { kind: 'create' }            — время свободно, занятие надо создать;
+   *   { kind: 'conflict', others }  — время занято другим МК; у каждого в others
+   *                                   видно, сколько на нём записей и можно ли его подвинуть.
+   */
+  function planSlot(workshopId, date, timeStart, timeEnd) {
+    if (!date) return Promise.reject(new Error('Укажите дату'));
+    if (!timeStart) return Promise.reject(new Error('Укажите время начала'));
+    return overlapping(date, timeStart, timeEnd).then(function (evs) {
+      var mine = evs.filter(function (e) {
+        return e.workshop_id === workshopId || e.composite_id === workshopId;
+      });
+      if (mine.length) return { kind: 'exists', event: mine[0], others: [] };
+      if (!evs.length) return { kind: 'create', event: null, others: [] };
+      return Promise.all([
+        bookings.forEvents(evs.map(function (e) { return e.id; })),
+        s().list('workshops', { id: evs.map(function (e) { return e.workshop_id; }) })
+      ]).then(function (r) {
+        var busy = {}, nameById = {};
+        r[0].forEach(function (b) { busy[b.event_id] = (busy[b.event_id] || 0) + (b.seats || 1); });
+        r[1].forEach(function (w) { nameById[w.id] = w.name; });
+        return {
+          kind: 'conflict', event: null,
+          others: evs.map(function (e) {
+            return {
+              ev: e, name: nameById[e.workshop_id] || '— МК удалён —',
+              taken: busy[e.id] || 0, movable: !busy[e.id]
+            };
+          })
+        };
+      });
+    });
+  }
+
+  /*
+   * Подвинуть занятие, которое мешает. Разрешено только пока на нём нет записей:
+   * иначе клиенты, уже записанные на прежнее время, остались бы не у дел.
+   */
+  function moveBlocking(eventId, date, timeStart, timeEnd) {
+    return bookings.forEvents([eventId]).then(function (bs) {
+      if (bs.length) {
+        var seats = bs.reduce(function (n, b) { return n + (b.seats || 1); }, 0);
+        throw new Error('На это занятие уже записаны клиенты (' + bs.length + ' ' +
+          U.plural(bs.length, 'запись', 'записи', 'записей') + ', ' + seats + ' ' +
+          U.plural(seats, 'место', 'места', 'мест') +
+          '). Перенести его нельзя — выберите для нового МК другое время.');
+      }
+      return events.move(eventId, date, timeStart, timeEnd);
+    });
+  }
+
+  /* Заявка становится записью на занятие и уходит из планирования */
+  function bookRequest(requestId, eventId) {
+    return requests.get(requestId).then(function (req) {
+      if (!req) throw new Error('Заявка не найдена');
+      if (req.status !== OPEN) throw new Error('Эта заявка уже обработана');
+      return bookings.add({
+        event_id: eventId, client_id: req.client_id,
+        seats: req.seats, info: req.info
+      }).then(function () {
+        return s().update('requests', requestId, {
+          status: 'booked', event_id: eventId, urgent: false, called_at: U.today()
+        });
+      });
+    });
+  }
+
+  /*
+   * Картина планирования: открытые заявки, сгруппированные по МК.
+   * Группы идут по убыванию числа заявок — сверху то, что ближе всего к набору.
+   */
+  function planningBoard() {
+    return Promise.all([
+      requests.open(),
+      s().list('clients', {}),
+      s().list('workshops', {})
+    ]).then(function (r) {
+      var clById = {}, wsById = {};
+      r[1].forEach(function (c) { clById[c.id] = c; });
+      r[2].forEach(function (w) { wsById[w.id] = w; });
+
+      var byWs = {};
+      r[0].forEach(function (req) {
+        var g = byWs[req.workshop_id];
+        if (!g) {
+          g = byWs[req.workshop_id] = {
+            workshop_id: req.workshop_id,
+            workshop: wsById[req.workshop_id] || null,
+            items: [], seats: 0, urgent: 0
+          };
+        }
+        g.items.push({ req: req, client: clById[req.client_id] || null });
+        g.seats += req.seats || 1;
+        if (req.urgent) g.urgent++;
+      });
+
+      var groups = Object.keys(byWs).map(function (k) {
+        var g = byWs[k];
+        var w = g.workshop;
+        g.capacity = w && w.seats !== null && w.seats !== undefined ? w.seats : null;
+        /* заявок хватает на полную группу — пора ставить дату */
+        g.ready = g.capacity !== null && g.seats >= g.capacity;
+        g.need = g.capacity === null ? null : Math.max(0, g.capacity - g.seats);
+        g.items.sort(function (a, b) {
+          if (!!a.req.urgent !== !!b.req.urgent) return a.req.urgent ? -1 : 1;  // срочные сверху
+          return String(a.req.created_at).localeCompare(String(b.req.created_at));
+        });
+        return g;
+      }).sort(function (a, b) {
+        if (b.items.length !== a.items.length) return b.items.length - a.items.length;
+        return (a.workshop ? a.workshop.name : '')
+          .localeCompare(b.workshop ? b.workshop.name : '', 'ru');
+      });
+
+      return {
+        groups: groups,
+        total: r[0].length,
+        urgent: r[0].filter(function (q) { return q.urgent; }).length
+      };
+    });
+  }
 
   /* ======================= Настройки (подпись студии и т.п.) ======================= */
 
@@ -596,7 +806,10 @@ var DB = (function () {
   return {
     masters: masters, workshops: workshops, clients: clients,
     template: template, events: events, bookings: bookings, settings: settings,
+    requests: requests,
     capacityOf: capacityOf, loadWeek: loadWeek,
-    planWeekFill: planWeekFill, fillWeek: fillWeek, clearWeek: clearWeek
+    planWeekFill: planWeekFill, fillWeek: fillWeek, clearWeek: clearWeek,
+    planningBoard: planningBoard, planSlot: planSlot,
+    moveBlocking: moveBlocking, bookRequest: bookRequest, overlapping: overlapping
   };
 })();

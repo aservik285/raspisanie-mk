@@ -121,6 +121,35 @@ th{background:#faf8f6; font-weight:600; font-size:13px}
 .booking-line{font-size:12px; padding:1px 0}
 .parts{margin:4px 0 0; padding-left:18px; font-size:12px; color:var(--muted)}
 
+/* ---------- Планирование МК ---------- */
+.plan-group{padding:0; overflow:hidden}
+/* группа, где заявок уже хватает на полный состав — видно с первого взгляда */
+.plan-group.ready{border-color:var(--ok); box-shadow:inset 4px 0 0 var(--ok)}
+.plan-head{
+  display:flex; flex-wrap:wrap; gap:8px; align-items:center;
+  padding:8px 12px; background:#faf8f6; border-bottom:1px solid var(--line);
+}
+.plan-name{font-weight:700}
+.plan-row{
+  display:flex; flex-wrap:wrap; gap:10px; align-items:flex-start;
+  padding:8px 12px; border-bottom:1px dashed var(--line);
+}
+.plan-row:last-child{border-bottom:none}
+/* срочные — те, кому не дозвонились: стоят первыми и помечены полосой */
+.plan-row.urgent{background:#fdf5f4; box-shadow:inset 3px 0 0 var(--danger)}
+.plan-main{flex:1 1 260px; min-width:0}
+.plan-cl{font-weight:600}
+.plan-seats{flex:0 0 auto; color:var(--muted); min-width:70px}
+.plan-actions{display:flex; gap:4px; flex-wrap:wrap}
+
+/* ---------- Клиенты: отбор и отметки ---------- */
+.cl-pick{width:34px; text-align:center}
+.cl-pick input{width:18px; height:18px}
+tr.cl-urgent td{background:#fdf5f4}
+.cl-group{padding:0; overflow:hidden}
+.cl-group .table-wrap{border-radius:0}
+.cl-group table{border-left:none; border-right:none}
+
 /* ---------- Модальные окна ---------- */
 .modal-back{
   position:fixed; inset:0; background:rgba(43,38,34,.45);
@@ -324,6 +353,28 @@ label.check input{flex:0 0 auto; margin:2px 0 0}
 .g-empty{padding:1.4em 0; text-align:center; color:#4B6D96}
 .g-foot{margin-top:1.1em; padding-top:.6em; line-height:1.5}
 .g-foot::first-line{font-weight:700; font-size:1.25em}
+
+/*
+ * Лист «Список на обзвон и рассылку». Таблица во всю ширину листа,
+ * шапка повторяется на каждой странице — список часто длиннее одной страницы.
+ */
+.l-table{font-size:.86em; table-layout:fixed}
+.l-table thead{display:table-header-group}
+.l-table th{width:auto; background:#F7F7F2; font-size:1em}
+.l-table th,.l-table td{padding:.3em .45em; word-wrap:break-word; overflow-wrap:break-word}
+.l-table tr{break-inside:avoid; page-break-inside:avoid}
+.l-c-n{width:2.2em; text-align:right}
+.l-c-seats{width:3em; text-align:center}
+.l-c-phone{width:8.5em; white-space:nowrap}
+.l-c-created,.l-c-called{width:5.5em; white-space:nowrap}
+.l-c-mark{width:6em}
+/* графа «Отметка» — пустая клетка под галочку от руки */
+.l-table td.l-c-mark{border-bottom:1px solid #c9d4e0}
+.l-urgent td{background:#fdf5f4}
+.l-flag{color:#b3403a; font-size:.8em; white-space:nowrap}
+.l-empty{color:#8c9bb0; text-align:center}
+.l-foot{text-align:right; font-size:.8em; color:#4B6D96; border-top:none}
+.l-sheet{overflow:hidden}
 
 /* Предпросмотр: настоящий лист A4 с полями 10 мм, уменьшенный по ширине окна */
 .p-sheet{background:#fff; border:1px solid var(--line); overflow:hidden; margin:0 auto 10px}

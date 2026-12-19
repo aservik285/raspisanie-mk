@@ -104,8 +104,9 @@ var SupabaseStore = (function () {
     /* Заливка выгрузки из песочницы в Supabase. Порядок важен из-за внешних ключей. */
     restore: function (data) {
       var self = this;
+      /* requests ссылается на клиентов, МК и занятия — значит заливается после них */
       var order = ['masters', 'workshops', 'workshop_parts', 'clients',
-        'template_slots', 'events', 'bookings', 'settings'];
+        'template_slots', 'events', 'bookings', 'requests', 'settings'];
       return order.slice().reverse().reduce(function (p, t) {       // сначала чистим в обратном порядке
         return p.then(function () { return c().from(t).delete().neq('id', '00000000-0000-0000-0000-000000000000').then(check); });
       }, Promise.resolve()).then(function () {

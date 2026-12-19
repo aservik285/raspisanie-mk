@@ -1,4 +1,4 @@
--- =====================================================================
+﻿-- =====================================================================
 --  Расписание мастер-классов — схема базы для Supabase (этап 2).
 --  Выполнять в Supabase → SQL Editor → New query → Run.
 --  Структура 1:1 повторяет таблицы песочницы (localStorage), поэтому
@@ -9,6 +9,7 @@
 -- ВНИМАНИЕ: на заполненной базе этот скрипт сотрёт все данные — расписание, клиентов,
 -- записи. Повторно запускать его можно только осознанно, сделав выгрузку
 -- («Данные → Выгрузить всё в файл») и понимая, что база будет создана заново.
+drop table if exists requests       cascade;
 drop table if exists bookings       cascade;
 drop table if exists events         cascade;
 drop table if exists template_slots cascade;
@@ -112,6 +113,28 @@ create table bookings (
   unique (event_id, client_id)              -- один клиент — одна запись на занятие
 );
 
+-- -------------------- Заявки (планирование МК) -----------------------
+-- Клиент хочет на МК, но даты ещё нет: либо он её не знает, либо МК не стоит
+-- в расписании. Заявка видна на экране «Планирование МК», пока её не превратят
+-- в запись на занятие: тогда status = 'booked' и заполняется event_id.
+create table requests (
+  id          uuid primary key default gen_random_uuid(),
+  client_id   uuid not null references clients(id) on delete restrict,
+  workshop_id uuid not null references workshops(id) on delete restrict,
+  seats       integer not null default 1 check (seats > 0),
+  info        text default '',                  -- пожелания: «только по выходным», «после 18:00»
+  urgent      boolean default false,            -- не дозвонились — повторить обзвон
+  status      text default 'open' check (status in ('open','booked','cancelled')),
+  called_at   text default '',                  -- дата последнего обзвона, 'YYYY-MM-DD'
+  call_note   text default '',                  -- что сказал клиент
+  event_id    uuid references events(id) on delete set null,
+  created_at  timestamptz default now()
+);
+create index requests_workshop on requests (workshop_id, status);
+create index requests_client   on requests (client_id);
+-- один клиент — одна открытая заявка на МК, иначе он задвоится в списке обзвона
+create unique index requests_open_uniq on requests (client_id, workshop_id) where status = 'open';
+
 -- ------------------------------ Настройки -----------------------------
 create table settings (
   id          uuid primary key default gen_random_uuid(),
@@ -171,7 +194,7 @@ do $$
 declare t text;
 begin
   foreach t in array array['masters','workshops','workshop_parts','clients',
-                           'template_slots','events','bookings','settings']
+                           'template_slots','events','bookings','requests','settings']
   loop
     execute format('alter table %I enable row level security', t);
     execute format(
@@ -186,7 +209,7 @@ end $$;
 -- declare t text;
 -- begin
 --   foreach t in array array['masters','workshops','workshop_parts','clients',
---                            'template_slots','events','bookings','settings']
+--                            'template_slots','events','bookings','requests','settings']
 --   loop
 --     execute format('create policy %I on %I for all to anon using (true) with check (true)',
 --                    t || '_anon', t);

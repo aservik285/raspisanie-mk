@@ -517,35 +517,9 @@ var ExportWeek = (function () {
     });
   }
 
-  /* Печатаем прямо из этой страницы: скрываем интерфейс, показываем область печати. */
+  /* Печать идёт через общий механизм — см. app/js/printer.js */
   function doPrint(html, layout) {
-    var L = layout || layoutOf({});
-    var area = document.getElementById('print-area');
-    if (!area) {
-      area = document.createElement('div');
-      area.id = 'print-area';
-      document.body.appendChild(area);
-    }
-    area.innerHTML = html;
-
-    /* Ориентацию листа задаём правилом @page — оно глобальное, поэтому ставим его на время печати */
-    var pageStyle = document.getElementById('print-page-style');
-    if (!pageStyle) {
-      pageStyle = document.createElement('style');
-      pageStyle.id = 'print-page-style';
-      document.head.appendChild(pageStyle);
-    }
-    pageStyle.textContent = '@media print{@page{size:' + L.page + '; margin:10mm}}';
-    document.body.classList.add('printing');
-    var done = function () {
-      document.body.classList.remove('printing');
-      window.removeEventListener('afterprint', done);
-    };
-    window.addEventListener('afterprint', done);
-    setTimeout(function () {
-      window.print();
-      setTimeout(done, 1500);   // подстраховка для браузеров без afterprint
-    }, 50);
+    Printer.sheet(html, (layout || layoutOf({})).page);
   }
 
   /* ======================= Пост для Telegram ======================= */
