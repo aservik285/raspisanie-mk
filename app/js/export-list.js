@@ -9,25 +9,37 @@
 var CallList = (function () {
 
   var MM = 96 / 25.4;
-  var SHEET_W = 190;            // ширина листа A4 за вычетом полей 10 мм
+  /* Ширина листа A4 за вычетом полей 10 мм: книжный и альбомный */
+  var SHEET = { portrait: 190, landscape: 277 };
+  var PT_MM = 72 / 25.4;                  // пунктов в миллиметре
+  var FONTS = [11, 10.5, 10, 9.5, 9, 8.5, 8, 7.5, 7];   // кегли таблицы, от крупного к мелкому
+  var AUTO_MIN = 9.5;                     // мельче — «авто» уходит на альбомный лист
+  var PAD_EM = 1;                         // поля внутри клетки (.45em с двух сторон) и рамки
 
   /*
    * Колонки списка. always — колонка не отключается (без клиента список бессмыслен),
    * def — включена по умолчанию. Графа «Отметка» пустая: в неё от руки
    * вписывают результат обзвона на распечатке.
+   *
+   * Ширина колонки бывает двух видов:
+   *   fix: true — ширина по самому длинному значению (номер, телефон, дата, места).
+   *                Такая колонка не переносится и не растягивается;
+   *   w + min   — «резиновая»: получает min, а остаток листа делится по весу w.
+   *                Примечаниям вес больше, отметке меньше.
+   * width — ширина колонки в XLS (в пунктах), к печатному листу отношения не имеет.
    */
   var COLUMNS = [
-    { key: 'n', title: '№', always: true, width: 28 },
-    { key: 'fio', title: 'Клиент', always: true, width: 170 },
-    { key: 'phone', title: 'Телефон', def: true, width: 110 },
-    { key: 'email', title: 'E-mail', def: false, width: 150 },
-    { key: 'workshop', title: 'Мастер-класс', def: true, width: 150 },
-    { key: 'seats', title: 'Мест', def: true, width: 40 },
-    { key: 'info', title: 'Пожелания', def: true, width: 150 },
-    { key: 'created', title: 'Заявка от', def: true, width: 80 },
-    { key: 'called', title: 'Обзвон', def: false, width: 80 },
-    { key: 'note', title: 'Итог прошлого обзвона', def: false, width: 150 },
-    { key: 'mark', title: 'Отметка', def: true, width: 90 }
+    { key: 'n', title: '№', always: true, width: 28, fix: true, min: 2.2, align: 'right' },
+    { key: 'fio', title: 'Клиент', always: true, width: 170, w: 2.4, min: 7 },
+    { key: 'phone', title: 'Телефон', def: true, width: 110, fix: true, min: 5.4, nowrap: true },
+    { key: 'email', title: 'E-mail', def: false, width: 150, w: 2.2, min: 7 },
+    { key: 'workshop', title: 'Мастер-класс', def: true, width: 150, w: 2.2, min: 6 },
+    { key: 'seats', title: 'Мест', def: true, width: 40, fix: true, min: 2.6, align: 'center' },
+    { key: 'info', title: 'Пожелания', def: true, width: 150, w: 3, min: 6 },
+    { key: 'created', title: 'Заявка от', def: true, width: 80, fix: true, min: 4.6, nowrap: true },
+    { key: 'called', title: 'Обзвон', def: false, width: 80, fix: true, min: 4.6, nowrap: true },
+    { key: 'note', title: 'Итог прошлого обзвона', def: false, width: 150, w: 2.6, min: 6 },
+    { key: 'mark', title: 'Отметка', def: true, width: 90, w: 1.3, min: 4 }
   ];
 
   function colByKey(key) {
@@ -47,10 +59,123 @@ var CallList = (function () {
     return String(v);
   }
 
+  /* ======================= Ширина колонок и кегль ======================= */
+
+  /*
+   * Ширина символа в долях кегля. Точных метрик шрифта в JS нет, поэтому берём
+   * усреднённые для Arial/Helvetica: цифры и прописные шире строчных. Нужно это
+   * только для колонок с фиксированной шириной (телефон, дата, номер) — чтобы
+   * выделить им ровно столько места, сколько занимает самое длинное значение,
+   * и текст не вылезал в соседнюю графу.
+   */
+  function charEm(ch) {
+    if (ch >= '0' && ch <= '9') return 0.556;
+    if (ch === ' ') return 0.28;
+    if ('.,:;!|\'`'.indexOf(ch) >= 0) return 0.28;
+    if ('+-()/[]'.indexOf(ch) >= 0) return 0.4;
+    if (ch >= 'A' && ch <= 'Z') return 0.75;
+    if ((ch >= 'А' && ch <= 'Я') || ch === 'Ё') return 0.75;
+    return 0.54;
+  }
+
+  function textEm(s) {
+    s = String(s === null || s === undefined ? '' : s);
+    var sum = 0;
+    for (var i = 0; i < s.length; i++) sum += charEm(s.charAt(i));
+    return sum;
+  }
+
+  /*
+   * Заголовок переносится по словам, поэтому его требование — самое длинное слово.
+   * Коэффициент 1.08 — запас: шапка таблицы печатается чуть крупнее строк (.p-table th).
+   */
+  function headEm(title) {
+    return String(title || '').split(/[\s\-–—]+/).reduce(function (m, w) {
+      return Math.max(m, textEm(w));
+    }, 0) * 1.08;
+  }
+
+  /* Минимум резиновой колонки: не уже, чем нужно её собственному заголовку */
+  function minEm(cfg, c) {
+    return Math.max(c.min, headEm(titleOf(cfg, c)) + PAD_EM);
+  }
+
+  /* Сколько em нужно колонке с фиксированной шириной: по заголовку и по данным */
+  function fixEm(cfg, c, rows) {
+    var w = headEm(titleOf(cfg, c));
+    rows.forEach(function (r, i) { w = Math.max(w, textEm(cell(r, c.key, i))); });
+    return Math.max(c.min || 2, w + PAD_EM);
+  }
+
+  function sum(list) {
+    return list.reduce(function (a, b) { return a + b; }, 0);
+  }
+
+  /*
+   * Раскладка листа: ориентация, кегль таблицы и ширины колонок в процентах.
+   * orient: 'auto' | 'portrait' | 'landscape'.
+   *
+   * Кегль подбирается самый крупный, при котором фиксированные колонки плюс
+   * минимумы резиновых влезают в ширину листа. При «авто» книжный лист берётся,
+   * пока текст не мельче AUTO_MIN, иначе список уходит на альбомный.
+   */
+  function layout(cfg, cols, orient) {
+    var rows = cfg.rows || [];
+    var fixed = cols.map(function (c) { return c.fix ? fixEm(cfg, c, rows) : 0; });
+    var mins = cols.map(function (c) { return c.fix ? 0 : minEm(cfg, c); });
+    var flexMin = sum(mins);
+    var weight = sum(cols.map(function (c) { return c.fix ? 0 : c.w; }));
+    var need = sum(fixed) + flexMin;
+
+    function fontFor(o) {
+      var availPt = SHEET[o] * PT_MM;
+      for (var i = 0; i < FONTS.length; i++) {
+        if (need <= availPt / FONTS[i]) return FONTS[i];
+      }
+      return FONTS[FONTS.length - 1];
+    }
+
+    var o = orient === 'portrait' || orient === 'landscape' ? orient : null;
+    var font;
+    if (o) {
+      font = fontFor(o);
+    } else {
+      var fp = fontFor('portrait'), fl = fontFor('landscape');
+      o = (fp >= AUTO_MIN || fp >= fl) ? 'portrait' : 'landscape';
+      font = o === 'portrait' ? fp : fl;
+    }
+
+    /* Остаток листа делится между резиновыми колонками по их весу */
+    var avail = SHEET[o] * PT_MM / font;
+    var extra = Math.max(0, avail - sum(fixed) - flexMin);
+    var ems = cols.map(function (c, i) {
+      return c.fix ? fixed[i] : mins[i] + (weight ? extra * c.w / weight : 0);
+    });
+    /* Проценты от суммы — тогда таблица всегда ровно по ширине листа, без вылезания */
+    var total = sum(ems) || 1;
+    var widths = ems.map(function (e) { return Math.round(e / total * 10000) / 100; });
+
+    return {
+      orient: o, font: font, page: 'A4 ' + o, sheetMm: SHEET[o],
+      widths: widths, tight: avail < need
+    };
+  }
+
+  function layoutName(lay) {
+    return (lay.orient === 'landscape' ? 'альбомный' : 'книжный') +
+      ' лист, кегль ' + lay.font + ' пт';
+  }
+
   /* ======================= Печатный лист ======================= */
 
-  function sheetHtml(cfg, cols) {
+  function sheetHtml(cfg, cols, lay) {
     var rows = cfg.rows || [];
+    lay = lay || layout(cfg, cols, cfg.orient || 'auto');
+
+    var group = '<colgroup>' + cols.map(function (c, i) {
+      return '<col style="width:' + lay.widths[i] + '%">';
+    }).join('') + '</colgroup>';
+
     var head = '<tr>' + cols.map(function (c) {
       return '<th class="l-c-' + c.key + '">' + U.esc(titleOf(cfg, c)) + '</th>';
     }).join('') + '</tr>';
@@ -74,11 +199,12 @@ var CallList = (function () {
     var seats = rows.reduce(function (n, r) { return n + (parseInt(r.seats, 10) || 0); }, 0);
     if (seats) sub.push(seats + ' ' + U.plural(seats, 'место', 'места', 'мест'));
 
-    return '<div class="p-root sz-l l-root">' +
+    return '<div class="p-root sz-l l-root' + (lay.orient === 'landscape' ? ' l-land' : '') + '">' +
       '<div class="p-head">' + logo +
       '<div class="p-titles"><h2>' + U.esc(cfg.title || 'Список на обзвон') + '</h2>' +
       '<div class="p-week">' + sub.join(' · ') + '</div></div></div>' +
-      '<table class="p-table l-table"><thead>' + head + '</thead><tbody>' + body + '</tbody></table>' +
+      '<table class="p-table l-table" style="font-size:' + lay.font + 'pt">' + group +
+      '<thead>' + head + '</thead><tbody>' + body + '</tbody></table>' +
       '<div class="p-foot l-foot">Сформировано ' + U.fmtDate(U.today()) + '</div>' +
       '</div>';
   }
@@ -238,6 +364,12 @@ var CallList = (function () {
           (cfg.hint ? '<div class="muted">' + U.esc(cfg.hint) + '</div>' : '') + '</div>' +
           '<div class="row small"><span class="muted">Столбцы:</span>' + checks +
           '<label class="row"><input type="checkbox" name="logo" checked> логотип</label></div>' +
+          '<div class="row small"><span class="muted">Лист:</span>' +
+          '<select name="orient">' +
+          '<option value="auto">подобрать автоматически</option>' +
+          '<option value="portrait">книжный</option>' +
+          '<option value="landscape">альбомный</option>' +
+          '</select><span class="muted" data-lay></span></div>' +
           '<div class="row small">' +
           '<button type="button" data-copy-phones>Копировать телефоны</button>' +
           '<button type="button" data-copy-mails>Копировать e-mail</button>' +
@@ -259,22 +391,28 @@ var CallList = (function () {
           }
 
           function draw() {
-            var html = sheetHtml(current(), cols());
+            var now = current(), cs = cols();
+            var lay = layout(now, cs, UI.readForm(root).orient || 'auto');
+            var html = sheetHtml(now, cs, lay);
             var box = U.$('[data-preview]', root);
-            var pageW = SHEET_W * MM;
-            var scale = Math.min(1, (box.clientWidth - 4) / pageW);
+            var pageW = lay.sheetMm * MM;
+            var scale = Math.min(1, (box.clientWidth - 10) / pageW);
             box.innerHTML = '<div class="p-sheet l-sheet">' +
-              '<div class="p-sheet-inner" style="width:' + SHEET_W + 'mm;' +
+              '<div class="p-sheet-inner" style="width:' + lay.sheetMm + 'mm;' +
               'transform:scale(' + scale.toFixed(3) + ')">' + html + '</div></div>';
             /* высоту внешнего блока подгоняем под уже отмасштабированное содержимое */
             var inner = U.$('.p-sheet-inner', box);
             var h = inner.getBoundingClientRect().height;
-            inner.parentNode.style.width = Math.round(pageW * scale) + 'px';
+            /* +2 px — иначе правый край листа срезается на доли пикселя масштабирования */
+            inner.parentNode.style.width = (Math.ceil(pageW * scale) + 2) + 'px';
             inner.parentNode.style.height = Math.ceil(h) + 'px';
+            U.$('[data-lay]', root).textContent = layoutName(lay) +
+              (lay.tight ? ' · столбцов многовато, снимите лишние' : '');
             api.sheet = html;
+            api.page = lay.page;
           }
 
-          U.$$('input', root).forEach(function (i) {
+          U.$$('input,select', root).forEach(function (i) {
             i.addEventListener('change', draw);
           });
 
@@ -306,7 +444,7 @@ var CallList = (function () {
           {
             text: 'Печать / PDF', cls: 'primary',
             act: function (api) {
-              Printer.sheet(api.sheet, 'A4 portrait');
+              Printer.sheet(api.sheet, api.page || 'A4 portrait');
               return false;                 // окно оставляем открытым
             }
           }
@@ -318,6 +456,7 @@ var CallList = (function () {
   return {
     open: open, columns: COLUMNS, colByKey: colByKey,
     sheetHtml: sheetHtml, csvText: csvText, xlsText: xlsText,
+    layout: layout, layoutName: layoutName, textEm: textEm,
     slug: slug, fileBase: fileBase, download: download
   };
 })();

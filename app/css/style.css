@@ -358,16 +358,25 @@ label.check input{flex:0 0 auto; margin:2px 0 0}
  * Лист «Список на обзвон и рассылку». Таблица во всю ширину листа,
  * шапка повторяется на каждой странице — список часто длиннее одной страницы.
  */
-.l-table{font-size:.86em; table-layout:fixed}
+/*
+ * Ширину колонок и кегль таблицы считает export-list.js: ширины приходят
+ * процентами в <colgroup>, кегль — в style таблицы. Поэтому в CSS ширин нет:
+ * иначе они спорили бы с расчётом и графы вылезали бы одна на другую.
+ * table-layout:fixed обязателен — колонки берут ровно заданную долю листа.
+ */
+.l-table{table-layout:fixed; line-height:1.2}
 .l-table thead{display:table-header-group}
 .l-table th{width:auto; background:#F7F7F2; font-size:1em}
-.l-table th,.l-table td{padding:.3em .45em; word-wrap:break-word; overflow-wrap:break-word}
+.l-table th,.l-table td{padding:.3em .45em; word-wrap:break-word; overflow-wrap:break-word;
+  overflow:hidden}
 .l-table tr{break-inside:avoid; page-break-inside:avoid}
-.l-c-n{width:2.2em; text-align:right}
-.l-c-seats{width:3em; text-align:center}
-.l-c-phone{width:8.5em; white-space:nowrap}
-.l-c-created,.l-c-called{width:5.5em; white-space:nowrap}
-.l-c-mark{width:6em}
+/* Колонки по содержимому: ширину им выдали под самое длинное значение, перенос не нужен */
+.l-c-n{text-align:right}
+.l-c-seats{text-align:center}
+/* перенос запрещён только в клетках: заголовкам он, наоборот, нужен («Заявка от») */
+.l-table td.l-c-n,.l-table td.l-c-seats,
+.l-table td.l-c-phone,.l-table td.l-c-created,.l-table td.l-c-called{white-space:nowrap}
+.l-land .p-logo{height:3.8em}
 /* графа «Отметка» — пустая клетка под галочку от руки */
 .l-table td.l-c-mark{border-bottom:1px solid #c9d4e0}
 .l-urgent td{background:#fdf5f4}
